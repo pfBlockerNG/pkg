@@ -2355,7 +2355,16 @@ def test_render_conf_is_channel_specific() -> None:
         conf: str = gl._render_conf(base, channel)
         assert conf, f"{channel} conf must be non-empty"
         assert f"pfblockerng-{channel}: {{" in conf
-        assert f"{base}/{channel}/<varver>" in conf
+        leaf = "<varver>/<arch>" if channel == "nightly" else "<varver>"  # pfBlockerNG/pfBlockerNG#4322
+        assert f'url: "{base}/{channel}/{leaf}"' in conf
+
+
+def test_manual_conf_blurb_names_the_arch_leaf_only_on_nightly() -> None:
+    """pfBlockerNG/pfBlockerNG#4322: only the Nightly snippet carries <arch> to replace."""
+    nightly = gl._manual_conf_details(lambda ch: ch, "nightly")
+    stable = gl._manual_conf_details(lambda ch: ch, "stable")
+    assert "&lt;arch&gt;" in nightly and "amd64" in nightly
+    assert "&lt;arch&gt;" not in stable
 
 
 # ── _embed_hook: splice the boot hook into install.sh's stub body ─────────────

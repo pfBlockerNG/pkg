@@ -567,6 +567,7 @@ def _prepare_install(
             "TIMEOUT_BIN": timeout_bin,
             "PFB_BASE_URL": _BASE_URL,
             "PFB_TEST_ROOT": root,
+            "PFB_MACHINE": "amd64",  # the hook's `uname -p` (#4322)
             **(extra_env or {}),
         }
     )
@@ -702,7 +703,8 @@ def test_fresh_box_bootstraps_hook_conf_and_installs(channel: str) -> None:
 
         conf = _conf_path(root, channel).read_text()
         assert "Generated at boot by pfblockerng_repo_generate" in conf
-        assert f'url: "{_BASE_URL}/{channel}/ce-2.8"' in conf
+        leaf = "ce-2.8/amd64" if channel == "nightly" else "ce-2.8"  # one Nightly catalogue per architecture (#4322)
+        assert f'url: "{_BASE_URL}/{channel}/{leaf}"' in conf
 
         log = _pkg_log(root).read_text()
         assert re.search(rf"(?m)^update -f -r {re.escape(_repo_name(channel))}$", log), log
@@ -985,6 +987,7 @@ def test_stale_foreign_conf_rejected_when_detection_fails() -> None:
             "FETCH_BIN": _write_fetch_stub(root),
             "PFB_BASE_URL": _BASE_URL,
             "PFB_TEST_ROOT": root,
+            "PFB_MACHINE": "amd64",
             "PFB_STUB_INFO_MANIFEST": manifest,
         }
         proc = subprocess.run(
@@ -1419,6 +1422,7 @@ def test_piped_invocation_leaves_pkg_stdin_empty_and_installs_a_real_hook() -> N
             "FETCH_BIN": _write_fetch_stub(root),
             "PFB_BASE_URL": _BASE_URL,
             "PFB_TEST_ROOT": root,
+            "PFB_MACHINE": "amd64",
             "PFB_STUB_INFO_MANIFEST": manifest,
         }
         script_text = _SCRIPT.read_text()
@@ -2355,3 +2359,18 @@ def test_a_repo_outranking_pfblockerng_fails_the_post_install_repo_proof() -> No
         assert proc.returncode == 6, proc.stdout + proc.stderr
         assert f"{_CANONICAL} reports repo '{_FOREIGN_REPO}', expected 'pfblockerng-stable'" in proc.stderr, proc.stderr
         assert "Done" not in proc.stdout
+
+
+@pytest.mark.parametrize("channel", ["stable", "nightly"])
+def test_a_catalogue_leaf_of_the_wrong_shape_is_refused_before_any_fetch(channel: str) -> None:
+    """#4322: after the channel comes exactly <varver>, plus /<arch> on Nightly. A version
+    file carrying a slash makes the hook emit one segment too many; nothing is fetched."""
+    with tempfile.TemporaryDirectory() as root:
+        argv, env = _prepare_install(root, channel)
+        Path(root, "etc", "version").write_text("2/x.8.1\n")
+
+        proc = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+
+        assert proc.returncode == 4, proc.stdout + proc.stderr
+        assert "is not <base>/<channel>/<varver>" in proc.stderr, proc.stderr
+        assert not _fetch_log(root).exists(), "no fetch may run"
