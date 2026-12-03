@@ -577,6 +577,10 @@ _RESERVED_CATALOG_NAMES = frozenset(
 )
 
 
+# The per-architecture catalogues, <channel>/<varver>/<arch>/ (pfBlockerNG/pfBlockerNG#4322): pkg's ABI names.
+ARCHITECTURES = ("amd64", "aarch64")
+
+
 def _validate_catalog_name(name: str, *, single_segment: bool = False) -> None:
     """Reject an unsafe ``catalog_name`` before it becomes ``out_dir / catalog_name``
     (issue #1786): a ``".."`` segment escapes sideways/upward, and an ABSOLUTE value
@@ -643,9 +647,15 @@ def _write_catalog_dir(
     # otherwise be acted on. This narrows the race to no intervening I/O; it does not
     # eliminate it (only an O_NOFOLLOW/dir_fd walk would). Issue #1972.
     _require_contained(root, dest)
-    if dest.exists():
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True)
+    # Keeps the per-architecture catalogues inside it (<channel>/<varver>/<arch>/, pfBlockerNG/pfBlockerNG#4322)
+    if dest.is_dir() and not dest.is_symlink():
+        for entry in dest.iterdir():
+            if entry.is_symlink() or not entry.is_dir():
+                entry.unlink()
+            elif entry.name not in ARCHITECTURES:
+                shutil.rmtree(entry)
+    else:
+        dest.mkdir(parents=True)
 
     catalog_objs: list[dict] = []
     for canonical, pkg_bytes, src_mtime, manifest in staged:

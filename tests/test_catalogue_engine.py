@@ -24,6 +24,26 @@ def test_emit_catalog_writes_installable_descriptors(tmp_path: Path) -> None:
     assert b'"name":"demo"' in manifest
 
 
+def test_emit_catalog_replaces_its_own_files_and_keeps_subfolders(tmp_path: Path) -> None:
+    """A rebuild of nightly/<varver> must not delete the per-architecture catalogues inside it."""
+    packages = tmp_path / "packages"
+    packages.mkdir()
+    old, new = packages / "demo-1.0_1.pkg", packages / "demo-1.0_2.pkg"
+    fixtures.make_pkg(old)
+    fixtures.make_pkg(new, version="1.0_2")
+    output = tmp_path / "repo"
+    engine.emit_catalog(output, [old], root=tmp_path)
+    leaf = output / "amd64"
+    engine.emit_catalog(leaf, [old], root=tmp_path)
+
+    engine.emit_catalog(output, [new], root=tmp_path)
+
+    assert not (output / old.name).exists()
+    assert (output / new.name).is_file()
+    assert (leaf / old.name).read_bytes() == old.read_bytes()
+    assert (leaf / "packagesite.pkg").is_file()
+
+
 def test_validate_catalogue_name_rejects_traversal() -> None:
     with pytest.raises(engine.BuildRepoError, match="catalog"):
         engine._validate_catalog_name("../escape")

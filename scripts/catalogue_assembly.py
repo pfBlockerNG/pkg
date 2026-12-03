@@ -74,13 +74,15 @@ def _validate_channel(channel: str) -> None:
 
 
 def _validate_varver(varver: str) -> None:
+    """A varver is one segment, or ``<varver>/<arch>`` for a per-architecture catalogue (pfBlockerNG/pfBlockerNG#4322)."""
     if len(varver) > _MAX_VARVER_LENGTH:
         raise CatalogueAssemblyError(
             f"varver exceeds {_MAX_VARVER_LENGTH} characters ({len(varver)}): {varver!r}"
         )
     brp = catalogue_engine
+    base, _sep, arch = varver.partition("/")
     try:
-        brp._validate_catalog_name(varver, single_segment=True)
+        brp._validate_catalog_name(base if arch in brp.ARCHITECTURES else varver, single_segment=True)
     except brp.BuildRepoError as exc:
         raise CatalogueAssemblyError(f"invalid varver {varver!r}: {exc}") from exc
 

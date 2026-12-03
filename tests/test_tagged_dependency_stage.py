@@ -125,7 +125,7 @@ def test_live_handoff_stages_exact_catalogue_tree(tmp_path: Path) -> None:
     for varver, dependencies in _EXPECTED_DEPENDENCIES.items():
         catalogue = edge / varver
         expected_files = _DESCRIPTORS | {_CANONICAL} | dependencies
-        assert {path.name for path in catalogue.iterdir()} == expected_files
+        assert {path.name for path in catalogue.iterdir()} == expected_files | {"amd64", "aarch64"}
         assert all((catalogue / name).is_file() for name in expected_files)
         canonical = pfb_pkg.read_compact_manifest(catalogue / _CANONICAL)
         assert (canonical["name"], canonical["version"]) == (

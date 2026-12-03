@@ -688,7 +688,66 @@ def publish(
     if source_index:
         ca.verify_multi_destination_identity(site_root, source_index)
 
+    for channel, varver in _mirror_architecture_catalogues(
+        site_root, set(touched), expected_public, sign_key
+    ):
+        if (channel, varver) not in touched:
+            touched.append((channel, varver))
+
     return PublishReport(touched=tuple(touched), skipped=tuple(skipped))
+
+
+def _mirror_architecture_catalogues(
+    site_root: Path,
+    rebuilt: set[tuple[str, str]],
+    expected_public: bytes | None,
+    sign_key: Path | None,
+) -> list[tuple[str, str]]:
+    """Mirror every tagged catalogue into ``<varver>/<arch>/`` (pfBlockerNG/pfBlockerNG#4322).
+
+    The last 4.0 update points boxes at the per-architecture catalogues, so each one serves exactly what
+    its arch-less parent serves. A leaf is rebuilt when its parent was, or when it is missing, differs,
+    is incomplete, or lacks the signing key. Returns the parents whose leaves were rebuilt.
+    """
+    brp = catalogue_engine
+    mirrored: list[tuple[str, str]] = []
+    for channel in sorted(ca._KNOWN_CHANNELS - {"nightly"}):
+        channel_dir = site_root / channel
+        if not channel_dir.is_dir() or channel_dir.is_symlink():
+            continue
+        for parent in sorted(channel_dir.iterdir()):
+            if parent.is_symlink() or not (parent / "meta.conf").is_file():
+                continue
+            own = {
+                p.name: p
+                for p in parent.glob("*.pkg")
+                if p.is_file() and p.name not in brp._CATALOG_PKG_FILES
+            }
+            for arch in brp.ARCHITECTURES:
+                leaf = parent / arch
+                _require_safe_catalogue_destination(leaf, root=site_root)
+                current = (
+                    (channel, parent.name) not in rebuilt
+                    and _catalogue_descriptor_complete(leaf, root=site_root)
+                    and (expected_public is None or _catalogue_carries_key(leaf, expected_public))
+                    and {p.name for p in leaf.glob("*.pkg") if p.name not in brp._CATALOG_PKG_FILES} == set(own)
+                    and all(_files_identical(leaf / name, path) for name, path in own.items())
+                )
+                if current:
+                    continue
+                leaf.mkdir(exist_ok=True)
+                for stale in leaf.glob("*.pkg"):
+                    if stale.name not in own and stale.name not in brp._CATALOG_PKG_FILES:
+                        stale.unlink()
+                for name, path in own.items():
+                    shutil.copy2(path, leaf / name)
+                notes = parent / update_notes.NOTES_FILENAME
+                if notes.is_file():
+                    shutil.copy2(notes, leaf / update_notes.NOTES_FILENAME)
+                ca.regenerate_catalogue(site_root, channel, f"{parent.name}/{arch}", sign_key=sign_key)
+                if (channel, parent.name) not in mirrored:
+                    mirrored.append((channel, parent.name))
+    return mirrored
 
 
 def _load_compatibility_route_matrix(
