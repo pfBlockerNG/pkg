@@ -2900,15 +2900,45 @@ class ArchitectureCatalogueTests(_TempDirTestCase):
         self._publish("v4.0.0.b1")
         leaf = self.pkg_repo / "docs" / "edge" / "ce-2.8" / "amd64"
         outside = self.tmp / "outside.json"
-        outside.write_bytes(b"outside")
+        same = (leaf / "notes.json").read_bytes()  # a link to identical bytes still is not a published file
+        outside.write_bytes(same)
         (leaf / "notes.json").unlink()
         (leaf / "notes.json").symlink_to(outside)
-        (leaf / "packagesite.pkg").unlink()
 
         self._publish("v4.0.0.b1")
 
-        self.assertEqual(outside.read_bytes(), b"outside")
+        self.assertEqual(outside.read_bytes(), same)
         self.assertFalse((leaf / "notes.json").is_symlink())
+
+    def test_a_package_replaced_under_the_same_name_reaches_each_architecture(self) -> None:
+        # Evicting an undeclared dependency and placing the incoming one can change bytes under one name
+        self._publish("v4.0.0.b1")
+        catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
+        leaf = catalogue_dir / "aarch64"
+        notes = (leaf / "notes.json").read_bytes()
+        tbrp.make_pkg(leaf / "py311-charset-normalizer-3.4.0.pkg", name="py311-charset-normalizer", version="3.4.0")
+        packages = sorted(path for path in leaf.glob("*.pkg") if path.name not in catalogue_engine._CATALOG_PKG_FILES)
+        catalogue_engine.emit_catalog(leaf, packages, root=self.pkg_repo / "docs")
+        (leaf / "notes.json").write_bytes(notes)
+
+        self._publish("v4.0.0.b1")
+
+        self._assert_mirrored(catalogue_dir)
+
+    def test_a_stale_destination_this_run_rebuilds_is_mirrored_too(self) -> None:
+        self._publish("v4.0.0.b2")
+        catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
+        for arch in ("amd64", "aarch64"):
+            shutil.rmtree(catalogue_dir / arch)
+        key = tbrp._gen_key(self.tmp / "repo.key")
+        assets_dir = self.new_assets_dir()
+        _populate_assets_dir(assets_dir, rows=(ROW_CE,), source_tag="v4.0.0.b1")
+
+        report = _run(pkg_repo=self.pkg_repo, assets_dir=assets_dir, rows=(ROW_CE,), tag="v4.0.0.b1", sign_key=key)
+
+        self.assertEqual(report.skipped[0][:2], ("edge", "ce-2.8"))
+        self.assertEqual(report.touched, (("edge", "ce-2.8"),))
+        self._assert_mirrored(catalogue_dir)
 
     def test_an_identical_republish_with_mirrored_catalogues_is_a_noop(self) -> None:
         self._publish("v4.0.0.b1")

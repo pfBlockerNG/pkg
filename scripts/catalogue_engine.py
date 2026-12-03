@@ -705,8 +705,8 @@ def _require_contained(root: Path, dest: Path) -> Path:
     name guard structurally cannot make.
 
     A symlinked LEAF is refused outright even when it points back inside the root: the
-    catalog directory's contents are wiped and rebuilt, so it has to be a real directory this
-    tool owns (``rmtree`` declines a symlink, which would surface as a raw ``OSError``).
+    catalog directory's entries are listed and deleted before the rebuild, so it has to be a
+    real directory this tool owns.
     """
     resolved_root = root.resolve()
     resolved_dest = dest.resolve()
@@ -714,7 +714,7 @@ def _require_contained(root: Path, dest: Path) -> Path:
         raise BuildRepoError(
             f"catalog destination {str(dest)!r} escapes the output root {str(root)!r} "
             f"(resolves to {str(resolved_dest)!r}) — a symlinked path component redirects "
-            f"the rmtree+rebuild outside --out"
+            f"the wipe+rebuild outside --out"
         )
     if dest.is_symlink():
         raise BuildRepoError(

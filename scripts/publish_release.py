@@ -689,7 +689,8 @@ def publish(
     if source_index:
         ca.verify_multi_destination_identity(site_root, source_index)
 
-    for channel, varver in published:
+    # Only this run's catalogues: the staged live gate rejects a touched channel outside its destinations
+    for channel, varver in dict.fromkeys([*published, *touched]):
         if _mirror_architecture_catalogues(site_root, channel, varver, expected_public, sign_key):
             if (channel, varver) not in touched:
                 touched.append((channel, varver))
@@ -716,9 +717,8 @@ def _mirror_architecture_catalogues(
     """Make ``<varver>/<arch>/`` serve what ``<varver>/`` serves (pfBlockerNG/pfBlockerNG#4322).
 
     The last 4.0 update points boxes at the per-architecture catalogues. A leaf is rebuilt only when it is
-    missing, incomplete (its descriptors check each package's bytes), lacks the signing key, or
-    differs from its parent in package names or notes, so an
-    unchanged leaf is never re-signed. Returns whether any leaf was rebuilt.
+    missing, incomplete, lacks the signing key, or differs from its parent in packages or notes, so
+    an unchanged leaf is never re-signed. Returns whether any leaf was rebuilt.
     """
     parent = site_root / channel / varver
     own = _pool(parent)
@@ -731,6 +731,8 @@ def _mirror_architecture_catalogues(
             _catalogue_descriptor_complete(leaf, root=site_root)
             and (expected_public is None or _catalogue_carries_key(leaf, expected_public))
             and _pool(leaf).keys() == own.keys()
+            and all(_files_identical(leaf / name, path) for name, path in own.items())
+            and not leaf_notes.is_symlink()
             and notes.is_file() == leaf_notes.is_file()
             and (not notes.is_file() or _files_identical(leaf_notes, notes))
         ):
