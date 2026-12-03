@@ -215,8 +215,8 @@ def _wrap_canonical_pkg(
         "name": pfb_pkg.CANONICAL_EMITTED_IDENTITY,
         "origin": "net/pfSense-pkg-pfBlockerNG",
         "version": version,
-        "abi": f"FreeBSD:{major}:*",
-        "arch": f"freebsd:{major}:*",
+        "abi": f"FreeBSD:{major}:{row['arch']}",
+        "arch": f"freebsd:{major}:{pfb_pkg._MATRIX_ARCH_TRIPLETS[row['arch']]}",
         "prefix": "/usr/local",
         "annotations": {
             pfb_pkg.PFB_BUILD_RECORD_KEY: json.dumps(
@@ -303,12 +303,18 @@ _CHARSET_ORIGIN = "textproc/py-charset-normalizer"
 @dataclass(frozen=True)
 class _LegSpec:
     row: dict[str, object]
+    # pfBlockerNG/pfBlockerNG#4322: every Nightly leg builds one architecture
+    arch: str = "amd64"
     # None = derive from row extra_pkgs (issue #2405: count must match).
     dep_specs: Sequence[tuple[str, str]] | None = None
     source_date_epoch: int = _EPOCH
     # Extra archive member(s) so a rebuilt dep of the SAME name-version ends up
     # byte-distinct from a prior leg's — issue #2468's place-if-missing rule.
     dep_payload: dict[str, bytes] | None = None
+
+
+def _arch_row(spec: _LegSpec) -> dict[str, object]:
+    return {**spec.row, "arch": spec.arch}
 
 
 def _resolved_dep_specs(spec: _LegSpec) -> Sequence[tuple[str, str]]:
@@ -354,7 +360,7 @@ def _leg_dir(assets_root: Path, row: dict[str, object]) -> Path:
     (issue #2926): nightly-result-<major>-php<php_version>-<py_flavor>."""
     return assets_root / (
         f"{pn._LEG_DIR_PREFIX}{row['freebsd_major']}"
-        f"-php{row['php_version']}-{row['py_flavor']}"
+        f"-php{row['php_version']}-{row['py_flavor']}-{row.get('arch', 'amd64')}"
     )
 
 
@@ -363,9 +369,10 @@ def _build_leg_result(
 ) -> dict[str, Any]:
     """Mint one Nightly leg's record and package fixtures."""
     major = str(spec.row["freebsd_major"])
-    legdir = _leg_dir(assets_root, spec.row)
+    row = _arch_row(spec)
+    legdir = _leg_dir(assets_root, row)
     legdir.mkdir(parents=True, exist_ok=True)
-    record = _make_record(snapshot, spec.row, spec.source_date_epoch)
+    record = _make_record(snapshot, row, spec.source_date_epoch)
     canonical_name = f"{pfb_pkg.CANONICAL_EMITTED_IDENTITY}-{snapshot.pkg_version}.pkg"
     _path, digest = _wrap_canonical_pkg(legdir, record, local_name=canonical_name)
     dep_artifacts = []
@@ -383,10 +390,10 @@ def _build_leg_result(
             {"abi": f"FreeBSD:{major}:*", "name": dep_name, "sha256": dep_digest}
         )
     return {
-        "matrix_row": spec.row,
+        "matrix_row": row,
         "record": record,
         "artifact": {
-            "abi": f"FreeBSD:{major}:*",
+            "abi": f"FreeBSD:{major}:{spec.arch}",
             "name": canonical_name,
             "sha256": digest,
         },
@@ -407,7 +414,7 @@ def _build_handoff(
     results = [
         _build_leg_result(snapshot, spec, assets_root=assets_root) for spec in legs
     ]
-    build_rows = [spec.row for spec in legs]
+    build_rows = [_arch_row(spec) for spec in legs]
     matrix_payload = json.dumps(
         {
             "tools_sha": _TOOLS_SHA,
@@ -531,33 +538,33 @@ class HappyFanOutTests(_TempDirTestCase):
         self.assertEqual(
             set(report.touched),
             {
-                ("nightly", "ce-2.8"),
-                ("nightly", "plus-26.03"),
-                ("nightly", "plus-26.07"),
+                ("nightly", "ce-2.8/amd64"),
+                ("nightly", "plus-26.03/amd64"),
+                ("nightly", "plus-26.07/amd64"),
             },
         )
         docs = self.pkg_repo / "docs" / "nightly"
         canonical_name = f"pfSense-pkg-pfBlockerNG-{snapshot.pkg_version}.pkg"
-        self.assertTrue((docs / "ce-2.8" / canonical_name).is_file())
+        self.assertTrue((docs / "ce-2.8" / "amd64" / canonical_name).is_file())
         self.assertTrue(
-            (docs / "ce-2.8" / "py311-charset-normalizer-3.4.0.pkg").is_file()
+            (docs / "ce-2.8" / "amd64" / "py311-charset-normalizer-3.4.0.pkg").is_file()
         )
-        self.assertTrue((docs / "plus-26.03" / canonical_name).is_file())
-        self.assertTrue((docs / "plus-26.07" / canonical_name).is_file())
+        self.assertTrue((docs / "plus-26.03" / "amd64" / canonical_name).is_file())
+        self.assertTrue((docs / "plus-26.07" / "amd64" / canonical_name).is_file())
         self.assertFalse(
-            (docs / "plus-26.03" / "py311-charset-normalizer-3.4.0.pkg").exists()
+            (docs / "plus-26.03" / "amd64" / "py311-charset-normalizer-3.4.0.pkg").exists()
         )
         self.assertFalse(
-            (docs / "plus-26.07" / "py311-charset-normalizer-3.4.0.pkg").exists()
+            (docs / "plus-26.07" / "amd64" / "py311-charset-normalizer-3.4.0.pkg").exists()
         )
         self.assertEqual(
-            (docs / "plus-26.03" / canonical_name).read_bytes(),
-            (docs / "plus-26.07" / canonical_name).read_bytes(),
+            (docs / "plus-26.03" / "amd64" / canonical_name).read_bytes(),
+            (docs / "plus-26.07" / "amd64" / canonical_name).read_bytes(),
         )
         for varver in ("ce-2.8", "plus-26.03", "plus-26.07"):
-            self.assertTrue((docs / varver / "meta.conf").is_file(), varver)
-            self.assertTrue((docs / varver / "data.pkg").is_file(), varver)
-            self.assertTrue((docs / varver / "packagesite.pkg").is_file(), varver)
+            self.assertTrue((docs / varver / "amd64" / "meta.conf").is_file(), varver)
+            self.assertTrue((docs / varver / "amd64" / "data.pkg").is_file(), varver)
+            self.assertTrue((docs / varver / "amd64" / "packagesite.pkg").is_file(), varver)
 
     def test_both_freebsd_16_runtime_tuples_route_their_own_artifacts(self) -> None:
         """issue #2926: two build legs share FreeBSD major 16 but differ in the
@@ -580,9 +587,9 @@ class HappyFanOutTests(_TempDirTestCase):
         self.assertEqual(
             set(report.touched),
             {
-                ("nightly", "plus-25.11"),
-                ("nightly", "plus-26.03"),
-                ("nightly", "plus-26.07"),
+                ("nightly", "plus-25.11/amd64"),
+                ("nightly", "plus-26.03/amd64"),
+                ("nightly", "plus-26.07/amd64"),
             },
         )
         sha_by_php = {
@@ -596,7 +603,7 @@ class HappyFanOutTests(_TempDirTestCase):
 
         def published_sha(varver: str) -> str:
             return hashlib.sha256(
-                (docs / varver / canonical_name).read_bytes()
+                (docs / varver / "amd64" / canonical_name).read_bytes()
             ).hexdigest()
 
         self.assertEqual(published_sha("plus-25.11"), sha_by_php["8.4"])
@@ -621,7 +628,7 @@ class HappyFanOutTests(_TempDirTestCase):
 
         self.assertEqual(
             set(report.touched),
-            {("nightly", "ce-2.8"), ("nightly", "ce-3.0")},
+            {("nightly", "ce-2.8/amd64"), ("nightly", "ce-3.0/amd64")},
         )
         sha_by_flavor = {
             str(entry["matrix_row"]["py_flavor"]): entry["artifact"]["sha256"]
@@ -634,15 +641,79 @@ class HappyFanOutTests(_TempDirTestCase):
 
         def published_sha(varver: str) -> str:
             return hashlib.sha256(
-                (docs / varver / canonical_name).read_bytes()
+                (docs / varver / "amd64" / canonical_name).read_bytes()
             ).hexdigest()
 
         self.assertEqual(published_sha("ce-2.8"), sha_by_flavor["py311"])
         self.assertEqual(published_sha("ce-3.0"), sha_by_flavor["py312"])
         self.assertNotEqual(
-            (docs / "ce-2.8" / canonical_name).read_bytes(),
-            (docs / "ce-3.0" / canonical_name).read_bytes(),
+            (docs / "ce-2.8" / "amd64" / canonical_name).read_bytes(),
+            (docs / "ce-3.0" / "amd64" / canonical_name).read_bytes(),
         )
+
+
+class ArchitectureTests(_TempDirTestCase):
+    """pfBlockerNG/pfBlockerNG#4322: one leg per architecture, one catalogue per
+    architecture (nightly/<varver>/<arch>/); the arch-less nightly/<varver>/ stays as it is."""
+
+    def _two_arch_handoff(self) -> tuple[dict[str, Any], Path, Any]:
+        results_dir = self.new_results_dir()
+        snapshot = _snapshot()
+        handoff = _build_handoff(
+            snapshot,
+            legs=[_LegSpec(row=ROW_CE15), _LegSpec(row=ROW_CE15, arch="aarch64")],
+            route_rows=[ROW_CE15],
+            assets_root=results_dir,
+        )
+        return handoff, results_dir, snapshot
+
+    def test_each_architecture_publishes_into_its_own_catalogue(self) -> None:
+        handoff, results_dir, snapshot = self._two_arch_handoff()
+
+        report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
+
+        self.assertEqual(
+            set(report.touched),
+            {("nightly", "ce-2.8/amd64"), ("nightly", "ce-2.8/aarch64")},
+        )
+        canonical_name = f"pfSense-pkg-pfBlockerNG-{snapshot.pkg_version}.pkg"
+        for arch in ("amd64", "aarch64"):
+            leaf = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / arch
+            manifest = pfb_pkg.read_compact_manifest(leaf / canonical_name)
+            self.assertEqual(manifest["abi"], f"FreeBSD:15:{arch}")
+            self.assertIn(_CHARSET_NAME, _packagesite_names(leaf))
+        parent = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        self.assertEqual({entry.name for entry in parent.iterdir()}, {"amd64", "aarch64"})
+
+    def test_the_archless_catalogue_is_left_as_it_is(self) -> None:
+        parent = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        parent.mkdir(parents=True)
+        (parent / "packagesite.pkg").write_bytes(b"last arch-less nightly")
+        handoff, results_dir, _snapshot_ = self._two_arch_handoff()
+
+        _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
+
+        self.assertEqual((parent / "packagesite.pkg").read_bytes(), b"last arch-less nightly")
+
+    def test_a_build_row_without_an_architecture_is_rejected(self) -> None:
+        handoff, results_dir, _snapshot_ = self._two_arch_handoff()
+        handoff = _mutate(handoff)
+        for row in [*handoff["build_matrix"], *(entry["matrix_row"] for entry in handoff["builds"])]:
+            row.pop("arch")
+
+        with self.assertRaises(pn.PublishNightlyError):
+            _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
+        self.assertFalse((self.pkg_repo / "docs" / "nightly").exists())
+
+    def test_an_artifact_naming_another_architecture_is_rejected(self) -> None:
+        handoff, results_dir, _snapshot_ = self._two_arch_handoff()
+        handoff = _mutate(handoff)
+        amd64 = next(entry for entry in handoff["builds"] if entry["matrix_row"]["arch"] == "amd64")
+        amd64["artifact"]["abi"] = "FreeBSD:15:aarch64"
+
+        with self.assertRaises(pn.PublishNightlyError):
+            _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
+        self.assertFalse((self.pkg_repo / "docs" / "nightly").exists())
 
 
 # --------------------------------------------------------------------------- #
@@ -656,7 +727,7 @@ class NoopTests(_TempDirTestCase):
         first = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
         self.assertTrue(first.touched)
 
-        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         canonical_name = f"pfSense-pkg-pfBlockerNG-{snapshot.pkg_version}.pkg"
         before_mtime = (catalogue_dir / canonical_name).stat().st_mtime_ns
         before_bytes = (catalogue_dir / canonical_name).read_bytes()
@@ -679,7 +750,7 @@ class NoopTests(_TempDirTestCase):
         first = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
         self.assertTrue(first.touched)
         site_root = self.pkg_repo / "docs"
-        catalogue_dir = site_root / "nightly" / "ce-2.8"
+        catalogue_dir = site_root / "nightly" / "ce-2.8" / "amd64"
         pristine = {path.name: path.read_bytes() for path in catalogue_dir.iterdir()}
         packagesite = pfb_pkg.zstd_decompress(pristine["packagesite.pkg"])
         with tarfile.open(fileobj=io.BytesIO(packagesite)) as archive:
@@ -729,7 +800,7 @@ class NoopTests(_TempDirTestCase):
                     results_dir=results_dir,
                     pkg_repo=self.pkg_repo,
                 )
-                self.assertEqual(report.touched, (("nightly", "ce-2.8"),))
+                self.assertEqual(report.touched, (("nightly", "ce-2.8/amd64"),))
                 self.assertTrue(
                     pr._catalogue_descriptor_complete(catalogue_dir, root=site_root)
                 )
@@ -771,7 +842,7 @@ class NoopTests(_TempDirTestCase):
         outside.mkdir()
         sentinel = outside / "sentinel.pkg"
         sentinel.write_bytes(b"outside must remain untouched")
-        destination = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        destination = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         destination.parent.mkdir(parents=True)
         destination.symlink_to(outside, target_is_directory=True)
         before = {path.name: path.read_bytes() for path in outside.iterdir()}
@@ -792,7 +863,7 @@ class NoopTests(_TempDirTestCase):
         outside = self.tmp / "outside-payload"
         outside.mkdir()
         escaped = outside / "escaped.pkg"
-        destination = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        destination = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         destination.mkdir(parents=True)
         payload = destination / f"pfSense-pkg-pfBlockerNG-{snapshot.pkg_version}.pkg"
         payload.symlink_to(escaped)
@@ -833,7 +904,7 @@ class NoopTests(_TempDirTestCase):
             results_dir=newer_results,
             pkg_repo=self.pkg_repo,
         )
-        self.assertEqual(first.touched, (("nightly", "ce-2.8"),))
+        self.assertEqual(first.touched, (("nightly", "ce-2.8/amd64"),))
 
         older_results = self.new_results_dir()
         older_snapshot = _snapshot()
@@ -844,7 +915,7 @@ class NoopTests(_TempDirTestCase):
             assets_root=older_results,
         )
         site_root = self.pkg_repo / "docs"
-        safe = site_root / "nightly" / "ce-2.8"
+        safe = site_root / "nightly" / "ce-2.8" / "amd64"
         safe_before = {
             path.name: (path.read_bytes(), path.stat().st_mtime_ns)
             for path in safe.iterdir()
@@ -852,7 +923,8 @@ class NoopTests(_TempDirTestCase):
         outside = self.tmp / "outside-later-nightly-destination"
         outside.mkdir()
         (outside / "sentinel.pkg").write_bytes(b"outside must remain byte-identical")
-        unsafe = site_root / "nightly" / "plus-26.03"
+        unsafe = site_root / "nightly" / "plus-26.03" / "amd64"
+        unsafe.parent.mkdir()
         unsafe.symlink_to(outside, target_is_directory=True)
         outside_before = {
             path.relative_to(outside): path.read_bytes()
@@ -902,9 +974,9 @@ class ConflictTests(_TempDirTestCase):
         first = _run(
             handoff=handoff_1, results_dir=results_dir_1, pkg_repo=self.pkg_repo
         )
-        self.assertEqual(first.touched, (("nightly", "ce-2.8"),))
+        self.assertEqual(first.touched, (("nightly", "ce-2.8/amd64"),))
 
-        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         canonical_name = f"pfSense-pkg-pfBlockerNG-{snapshot.pkg_version}.pkg"
         original_bytes = (catalogue_dir / canonical_name).read_bytes()
 
@@ -946,7 +1018,7 @@ class StaleTests(_TempDirTestCase):
         )
         self.assertTrue(first.touched)
 
-        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         before = {p.name: p.read_bytes() for p in catalogue_dir.iterdir()}
 
         older_alloc = _snapshot(build_date=date(2026, 8, 5))
@@ -976,7 +1048,7 @@ class StaleTests(_TempDirTestCase):
         handoff, results_dir, _alloc = self.base_handoff()
         _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
 
-        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         corrupt_name = "pfSense-pkg-pfBlockerNG-99.99.9999.pkg"
         corrupt_path = catalogue_dir / corrupt_name
         manifest = {
@@ -1018,7 +1090,7 @@ class StaleTests(_TempDirTestCase):
 class RetentionTests(_TempDirTestCase):
     def test_retention_evicts_oldest_canonical_dep_survives(self) -> None:
         keep = ca.NIGHTLY_RETENTION_KEEP
-        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         dep_name = "py311-charset-normalizer-3.4.0.pkg"
         first_version = None
         for seq in range(keep + 1):
@@ -1121,16 +1193,16 @@ class UpdateNotesTests(_TempDirTestCase):
         return report, snapshot
 
     def _notes(self, varver: str) -> Path:
-        return self.pkg_repo / "docs" / "nightly" / varver / "notes.json"
+        return self.pkg_repo / "docs" / "nightly" / varver / "amd64" / "notes.json"
 
     def _assert_published_without_notes(
         self, report: pr.PublishReport, snapshot: _Snapshot, label: str
     ) -> None:
         self.assertEqual(
-            set(report.touched), {("nightly", v) for v in self.VARVERS}, label
+            set(report.touched), {("nightly", f"{v}/amd64") for v in self.VARVERS}, label
         )
         for varver in self.VARVERS:
-            catalogue_dir = self.pkg_repo / "docs" / "nightly" / varver
+            catalogue_dir = self.pkg_repo / "docs" / "nightly" / varver / "amd64"
             self.assertTrue(
                 (
                     catalogue_dir
@@ -1150,7 +1222,7 @@ class UpdateNotesTests(_TempDirTestCase):
         report, snapshot = self._publish(date(2026, 8, 5), _SHA_C, stub)
 
         self.assertEqual(
-            set(report.touched), {("nightly", v) for v in self.VARVERS}
+            set(report.touched), {("nightly", f"{v}/amd64") for v in self.VARVERS}
         )
         self.assertEqual(stub.calls, [(_SHA_A, _SHA_C)])
         for varver in self.VARVERS:
@@ -1206,7 +1278,7 @@ class UpdateNotesTests(_TempDirTestCase):
                     "annotations": {pfb_pkg.PFB_BUILD_RECORD_KEY: annotation},
                 }
                 for varver in self.VARVERS:
-                    seeded = self.pkg_repo / "docs" / "nightly" / varver
+                    seeded = self.pkg_repo / "docs" / "nightly" / varver / "amd64"
                     seeded.mkdir(parents=True)
                     _write_tar_pkg(
                         seeded
@@ -1248,7 +1320,7 @@ class UpdateNotesTests(_TempDirTestCase):
         report, snapshot = self._publish(date(2026, 8, 5), _SHA_C, stub)
 
         self.assertEqual(
-            set(report.touched), {("nightly", v) for v in self.VARVERS}
+            set(report.touched), {("nightly", f"{v}/amd64") for v in self.VARVERS}
         )
         self.assertEqual(stub.calls, [(_SHA_A, _SHA_C)])
         self.assertEqual(
@@ -1314,11 +1386,11 @@ class UpdateNotesTests(_TempDirTestCase):
         stub = _StubCompare(_TWO_COMMITS)
 
         for label, sign_key, touched in (
-            ("descriptor repair", None, {("nightly", "ce-2.8")}),
+            ("descriptor repair", None, {("nightly", "ce-2.8/amd64")}),
             (
                 "first signing",
                 key,
-                {("nightly", "ce-2.8"), ("nightly", "ce-2.9")},
+                {("nightly", "ce-2.8/amd64"), ("nightly", "ce-2.9/amd64")},
             ),
         ):
             with self.subTest(label):
@@ -1357,7 +1429,7 @@ class DependencyPlaceIfMissingTests(_TempDirTestCase):
         first = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
         self.assertTrue(first.touched)
 
-        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         dep_path = catalogue_dir / "py311-charset-normalizer-3.4.0.pkg"
         original_dep_bytes = dep_path.read_bytes()
 
@@ -1393,7 +1465,7 @@ class DependencyPlaceIfMissingTests(_TempDirTestCase):
         must still succeed: dependency bytes are deliberately NOT part of the
         multi-destination fan-out identity invariant, which covers the canonical
         package alone."""
-        stale_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        stale_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         stale_dir.mkdir(parents=True)
         stale_path, _digest = _wrap_dependency_pkg(
             stale_dir,
@@ -1415,13 +1487,13 @@ class DependencyPlaceIfMissingTests(_TempDirTestCase):
         report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
 
         self.assertEqual(
-            set(report.touched), {("nightly", "ce-2.8"), ("nightly", "ce-2.9")}
+            set(report.touched), {("nightly", "ce-2.8/amd64"), ("nightly", "ce-2.9/amd64")}
         )
         docs = self.pkg_repo / "docs" / "nightly"
         self.assertEqual(
-            (docs / "ce-2.8" / _CHARSET_PKG).read_bytes(), stale_bytes
+            (docs / "ce-2.8" / "amd64" / _CHARSET_PKG).read_bytes(), stale_bytes
         )  # left as it was
-        fresh = docs / "ce-2.9" / _CHARSET_PKG
+        fresh = docs / "ce-2.9" / "amd64" / _CHARSET_PKG
         self.assertTrue(fresh.is_file())
         self.assertNotEqual(
             fresh.read_bytes(), stale_bytes
@@ -1434,7 +1506,7 @@ class DependencyPlaceIfMissingTests(_TempDirTestCase):
         longer declares (the port moved category, issue #2403) must end ONE run
         advertising the dependency this run verified — place-if-missing and eviction
         together may never leave the catalogue with the extra silently absent."""
-        dest = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        dest = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         dest.mkdir(parents=True)
         _wrap_dependency_pkg(
             dest,
@@ -1449,7 +1521,7 @@ class DependencyPlaceIfMissingTests(_TempDirTestCase):
         handoff, results_dir, _snap = self.base_handoff()
         report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
 
-        self.assertEqual(report.touched, (("nightly", "ce-2.8"),))
+        self.assertEqual(report.touched, (("nightly", "ce-2.8/amd64"),))
         published = dest / _CHARSET_PKG
         self.assertTrue(
             published.is_file(),
@@ -1490,7 +1562,7 @@ class HandoffIntegrityTests(_TempDirTestCase):
             assets_root=results_dir,
         )
         legdir = _leg_dir(results_dir, ROW_CE15)
-        forged_record = _make_record(forged_alloc, ROW_CE15)
+        forged_record = _make_record(forged_alloc, {**ROW_CE15, "arch": "amd64"})
         forged_name = f"pfSense-pkg-pfBlockerNG-{forged_alloc.pkg_version}.pkg"
         _path, forged_digest = _wrap_canonical_pkg(
             legdir, forged_record, local_name=forged_name
@@ -1498,7 +1570,7 @@ class HandoffIntegrityTests(_TempDirTestCase):
 
         mutated = _mutate(handoff)
         mutated["builds"][0]["artifact"] = {
-            "abi": "FreeBSD:15:*",
+            "abi": "FreeBSD:15:amd64",
             "name": forged_name,
             "sha256": forged_digest,
         }
@@ -1664,7 +1736,7 @@ class HandoffIntegrityTests(_TempDirTestCase):
         with self.assertRaises(pn.PublishNightlyError) as ctx:
             _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
         self.assertIn("duplicate", str(ctx.exception))
-        self.assertIn("('15', '8.3', 'py311')", str(ctx.exception))
+        self.assertIn("('15', '8.3', 'py311', 'amd64')", str(ctx.exception))
         self.assertFalse((self.pkg_repo / "docs" / "nightly").exists())
 
     def test_snapshot_source_sha_mismatch_top_level_rejected(self) -> None:
@@ -1732,7 +1804,7 @@ class HandoffIntegrityTests(_TempDirTestCase):
         with self.assertRaises(pn.PublishNightlyError) as ctx:
             _run(handoff=mutated, results_dir=results_dir, pkg_repo=self.pkg_repo)
         message = str(ctx.exception)
-        self.assertIn("missing build tuples [('15', '8.3', 'py312')]", message)
+        self.assertIn("missing build tuples [('15', '8.3', 'py312', 'amd64')]", message)
         self.assertFalse((self.pkg_repo / "docs" / "nightly").exists())
 
     def test_literal_build_record_must_match_verified_payload(self) -> None:
@@ -1807,7 +1879,7 @@ class RoutingTests(_TempDirTestCase):
             _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
         message = str(ctx.exception)
         self.assertIn("serve no ROUTE build row", message)
-        self.assertIn("('16', '8.5', 'py311')", message)
+        self.assertIn("('16', '8.5', 'py311', 'amd64')", message)
         self.assertFalse((self.pkg_repo / "docs" / "nightly").exists())
 
     def test_two_legs_same_tuple_rejected_via_route_targets(self) -> None:
@@ -1836,22 +1908,23 @@ class RoutingTests(_TempDirTestCase):
             manifest={},
             record=record_b,
         )
+        row = {**ROW_CE15, "arch": "amd64"}
         leg_a = pn._Leg(
-            key=pn._build_key(ROW_CE15),
-            matrix_row=ROW_CE15,
+            key=pn._build_key(row),
+            matrix_row=row,
             canonical=asset_a,
             dependencies=(),
         )
         leg_b = pn._Leg(
-            key=pn._build_key(ROW_CE15),
-            matrix_row=ROW_CE15,
+            key=pn._build_key(row),
+            matrix_row=row,
             canonical=asset_b,
             dependencies=(),
         )
 
         with self.assertRaises(pn.PublishNightlyError) as ctx:
             pn._route_targets([ROW_CE15], [leg_a, leg_b])
-        self.assertIn("more than one built asset", str(ctx.exception))
+        self.assertIn("same catalogue 'ce-2.8/amd64'", str(ctx.exception))
 
     def test_dep_abi_mismatch_rejected_via_route_targets(self) -> None:
         """A dependency ABI outside its leg's FreeBSD major is rejected."""
@@ -1967,8 +2040,8 @@ class RouteOnlyTests(_TempDirTestCase):
             assets_root=results_dir,
         )
         report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
-        self.assertEqual(report.touched, (("nightly", "ce-2.8"),))
-        self.assertFalse((self.pkg_repo / "docs" / "nightly" / "ce-17.0").exists())
+        self.assertEqual(report.touched, (("nightly", "ce-2.8/amd64"),))
+        self.assertFalse((self.pkg_repo / "docs" / "nightly" / "ce-17.0" / "amd64").exists())
 
 
 # --------------------------------------------------------------------------- #
@@ -1977,95 +2050,6 @@ class RouteOnlyTests(_TempDirTestCase):
 # prefers the tuple-bearing directory and falls back to the legacy one ONLY
 # while a major carries exactly ONE build tuple; a major with multiple tuples
 # never falls back (that would conflate distinct PHP/Python artifacts).
-# --------------------------------------------------------------------------- #
-
-
-class LegacyLayoutTests(_TempDirTestCase):
-    def test_single_tuple_major_falls_back_to_legacy_result_dir(self) -> None:
-        """An unchanged one-build-per-major producer handoff publishes unchanged
-        from the legacy nightly-result-<major>/ directory."""
-        results_dir = self.new_results_dir()
-        snapshot = _snapshot()
-        handoff = _build_handoff(
-            snapshot,
-            legs=[_LegSpec(row=ROW_CE15)],
-            route_rows=[ROW_CE15],
-            assets_root=results_dir,
-        )
-        _leg_dir(results_dir, ROW_CE15).rename(
-            results_dir / f"{pn._LEG_DIR_PREFIX}15"
-        )
-
-        report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
-
-        self.assertEqual(report.touched, (("nightly", "ce-2.8"),))
-        docs = self.pkg_repo / "docs" / "nightly"
-        canonical_name = f"pfSense-pkg-pfBlockerNG-{snapshot.pkg_version}.pkg"
-        self.assertTrue((docs / "ce-2.8" / canonical_name).is_file())
-        self.assertTrue((docs / "ce-2.8" / _CHARSET_PKG).is_file())
-
-    def test_multi_tuple_major_never_falls_back_to_legacy_dir(self) -> None:
-        """Two build tuples share major 16; a legacy nightly-result-16/ directory
-        must NOT be consulted for either — falling back there would conflate the
-        PHP 8.4 and PHP 8.5 artifacts, the exact ambiguity issue #2926 removes."""
-        results_dir = self.new_results_dir()
-        snapshot = _snapshot()
-        handoff = _build_handoff(
-            snapshot,
-            legs=[_LegSpec(row=ROW_PLUS16_25_11), _LegSpec(row=ROW_PLUS16_03)],
-            route_rows=[ROW_PLUS16_25_11, ROW_PLUS16_03],
-            assets_root=results_dir,
-        )
-        _leg_dir(results_dir, ROW_PLUS16_25_11).rename(
-            results_dir / f"{pn._LEG_DIR_PREFIX}16"
-        )
-
-        with self.assertRaises(pn.PublishNightlyError) as ctx:
-            _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
-        message = str(ctx.exception)
-        self.assertIn("missing canonical asset", message)
-        self.assertIn("('16', '8.4', 'py311')", message)
-        self.assertFalse((self.pkg_repo / "docs" / "nightly").exists())
-
-    def test_single_tuple_major_prefers_tuple_dir_with_distinct_legacy_artifact(self) -> None:
-        """Both layouts exist for a single-tuple major, carrying DISTINCT valid
-        artifacts under the same canonical name: the tuple-bearing directory must
-        win — the published canonical artifact digest is the tuple dir's, never
-        the legacy dir's (a legacy-dir pick would fail verification outright,
-        since the legacy artifact was built from a different epoch)."""
-        results_dir = self.new_results_dir()
-        snapshot = _snapshot()
-        handoff = _build_handoff(
-            snapshot,
-            legs=[_LegSpec(row=ROW_CE15)],
-            route_rows=[ROW_CE15],
-            assets_root=results_dir,
-        )
-        legacy_dir = results_dir / f"{pn._LEG_DIR_PREFIX}15"
-        legacy_dir.mkdir()
-        canonical_name = f"pfSense-pkg-pfBlockerNG-{snapshot.pkg_version}.pkg"
-        _wrap_canonical_pkg(
-            legacy_dir,
-            _make_record(snapshot, ROW_CE15, epoch=_EPOCH + 3600),
-            local_name=canonical_name,
-        )
-
-        report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
-
-        self.assertEqual(report.touched, (("nightly", "ce-2.8"),))
-        tuple_digest = hashlib.sha256(
-            (_leg_dir(results_dir, ROW_CE15) / canonical_name).read_bytes()
-        ).hexdigest()
-        published = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / canonical_name
-        self.assertTrue(published.is_file())
-        self.assertEqual(
-            hashlib.sha256(published.read_bytes()).hexdigest(), tuple_digest
-        )
-
-
-# --------------------------------------------------------------------------- #
-# T11 — missing results dir / missing canonical file -> a clean rejection, not a
-# raw OSError traceback.
 # --------------------------------------------------------------------------- #
 
 
@@ -2311,7 +2295,7 @@ class IdentityPostConditionTests(_TempDirTestCase):
         divergent_alloc = _snapshot(build_date=date(2026, 8, 20))
         divergent_dir = self.tmp / "divergent"
         divergent_dir.mkdir()
-        divergent_record = _make_record(divergent_alloc, ROW_PLUS16_03)
+        divergent_record = _make_record(divergent_alloc, {**ROW_PLUS16_03, "arch": "amd64"})
         divergent_path, _digest = _wrap_canonical_pkg(
             divergent_dir, divergent_record, local_name="divergent.pkg"
         )
@@ -2327,7 +2311,7 @@ class IdentityPostConditionTests(_TempDirTestCase):
             sign_key: Path | None = None,
         ) -> None:
             real_regenerate(site_root, channel, varver)
-            if varver == "plus-26.07":
+            if varver == "plus-26.07/amd64":
                 target = Path(site_root) / channel / varver / canonical_name
                 target.write_bytes(divergent_bytes)
 
@@ -2378,7 +2362,7 @@ class ExtraPkgsEvictionTests(_TempDirTestCase):
             assets_root=results_1,
         )
         _run(handoff=handoff_1, results_dir=results_1, pkg_repo=self.pkg_repo)
-        dest = self.pkg_repo / "docs" / "nightly" / "plus-26.03"
+        dest = self.pkg_repo / "docs" / "nightly" / "plus-26.03" / "amd64"
         self._plant_charset(dest, major="16")
 
         second = _snapshot(build_date=date(2026, 8, 5))
@@ -2408,7 +2392,7 @@ class ExtraPkgsEvictionTests(_TempDirTestCase):
         )
         first = _run(handoff=handoff, results_dir=results_1, pkg_repo=self.pkg_repo)
         self.assertFalse(first.noop)
-        dest = self.pkg_repo / "docs" / "nightly" / "plus-26.03"
+        dest = self.pkg_repo / "docs" / "nightly" / "plus-26.03" / "amd64"
         self._plant_charset(dest, major="16")
 
         results_2 = self.new_results_dir()
@@ -2437,7 +2421,7 @@ class ExtraPkgsEvictionTests(_TempDirTestCase):
             assets_root=results_1,
         )
         _run(handoff=handoff_1, results_dir=results_1, pkg_repo=self.pkg_repo)
-        dest = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        dest = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         self.assertTrue((dest / _CHARSET_PKG).is_file())
 
         second = _snapshot(build_date=date(2026, 8, 5))
@@ -2466,7 +2450,7 @@ class ExtraPkgsEvictionTests(_TempDirTestCase):
             assets_root=results_1,
         )
         _run(handoff=handoff_1, results_dir=results_1, pkg_repo=self.pkg_repo)
-        dest = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        dest = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         self.assertTrue((dest / _CHARSET_PKG).is_file())
 
         second = _snapshot(build_date=date(2026, 8, 5))
@@ -2502,7 +2486,7 @@ class SameMajorDestScopeTests(_TempDirTestCase):
         orig = pr._drop_assets
 
         def _spy(dest_dir: Path, asset_map: dict) -> bool:
-            captured[dest_dir.name] = set(asset_map)
+            captured[dest_dir.parent.name] = set(asset_map)
             return orig(dest_dir, asset_map)
 
         with mock.patch.object(pr, "_drop_assets", side_effect=_spy):
@@ -2511,10 +2495,10 @@ class SameMajorDestScopeTests(_TempDirTestCase):
         self.assertIn(_CHARSET_PKG, captured["ce-2.8"])
         self.assertNotIn(_CHARSET_PKG, captured["plus-26.03"])
         docs = self.pkg_repo / "docs" / "nightly"
-        self.assertTrue((docs / "ce-2.8" / _CHARSET_PKG).is_file())
-        self.assertFalse((docs / "plus-26.03" / _CHARSET_PKG).exists())
-        self.assertIn(_CHARSET_NAME, _packagesite_names(docs / "ce-2.8"))
-        self.assertNotIn(_CHARSET_NAME, _packagesite_names(docs / "plus-26.03"))
+        self.assertTrue((docs / "ce-2.8" / "amd64" / _CHARSET_PKG).is_file())
+        self.assertFalse((docs / "plus-26.03" / "amd64" / _CHARSET_PKG).exists())
+        self.assertIn(_CHARSET_NAME, _packagesite_names(docs / "ce-2.8" / "amd64"))
+        self.assertNotIn(_CHARSET_NAME, _packagesite_names(docs / "plus-26.03" / "amd64"))
 
     def test_two_same_major_rows_both_declaring_dep_both_receive_it(self) -> None:
         """issue #2468 coverage: two build-role ROUTE rows sharing one FreeBSD major
@@ -2533,14 +2517,14 @@ class SameMajorDestScopeTests(_TempDirTestCase):
         report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
 
         self.assertEqual(
-            set(report.touched), {("nightly", "ce-2.8"), ("nightly", "ce-2.9")}
+            set(report.touched), {("nightly", "ce-2.8/amd64"), ("nightly", "ce-2.9/amd64")}
         )
         docs = self.pkg_repo / "docs" / "nightly"
-        self.assertTrue((docs / "ce-2.8" / _CHARSET_PKG).is_file())
-        self.assertTrue((docs / "ce-2.9" / _CHARSET_PKG).is_file())
+        self.assertTrue((docs / "ce-2.8" / "amd64" / _CHARSET_PKG).is_file())
+        self.assertTrue((docs / "ce-2.9" / "amd64" / _CHARSET_PKG).is_file())
         self.assertEqual(
-            (docs / "ce-2.8" / _CHARSET_PKG).read_bytes(),
-            (docs / "ce-2.9" / _CHARSET_PKG).read_bytes(),
+            (docs / "ce-2.8" / "amd64" / _CHARSET_PKG).read_bytes(),
+            (docs / "ce-2.9" / "amd64" / _CHARSET_PKG).read_bytes(),
         )
 
     def test_route_targets_continue_filter_required_for_same_major_plus(self) -> None:
@@ -2575,12 +2559,12 @@ class ResignUnsignedCatalogueTests(_TempDirTestCase):
         )
 
     def test_republish_with_a_key_signs_a_catalogue_that_has_no_signature(self) -> None:
-        self.assertEqual(self._publish().touched, (("nightly", "ce-2.8"),))
-        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        self.assertEqual(self._publish().touched, (("nightly", "ce-2.8/amd64"),))
+        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         self.assertEqual(tbrp._sig_members(catalogue_dir / "packagesite.pkg"), {})
 
         key = tbrp._gen_key(self.tmp / "repo.key")
-        self.assertEqual(self._publish(key).touched, (("nightly", "ce-2.8"),))
+        self.assertEqual(self._publish(key).touched, (("nightly", "ce-2.8/amd64"),))
         self.assertEqual(
             sorted(tbrp._sig_members(catalogue_dir / "packagesite.pkg")),
             ["packagesite.yaml.pub", "packagesite.yaml.sig"],
@@ -2588,11 +2572,11 @@ class ResignUnsignedCatalogueTests(_TempDirTestCase):
 
     def test_republish_with_the_same_key_is_a_noop(self) -> None:
         key = tbrp._gen_key(self.tmp / "repo.key")
-        self.assertEqual(self._publish(key).touched, (("nightly", "ce-2.8"),))
+        self.assertEqual(self._publish(key).touched, (("nightly", "ce-2.8/amd64"),))
         self.assertEqual(self._publish(key).touched, ())
 
     def test_republish_after_key_rotation_resigns_with_the_new_key(self) -> None:
-        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         self._publish(tbrp._gen_key(self.tmp / "old.key"))
         first_pub = tbrp._sig_members(catalogue_dir / "packagesite.pkg")[
             "packagesite.yaml.pub"
@@ -2600,7 +2584,7 @@ class ResignUnsignedCatalogueTests(_TempDirTestCase):
 
         self.assertEqual(
             self._publish(tbrp._gen_key(self.tmp / "new.key")).touched,
-            (("nightly", "ce-2.8"),),
+            (("nightly", "ce-2.8/amd64"),),
         )
         second_pub = tbrp._sig_members(catalogue_dir / "packagesite.pkg")[
             "packagesite.yaml.pub"

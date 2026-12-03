@@ -59,6 +59,37 @@ def test_emit_catalog_unlinks_a_symlinked_entry_and_removes_a_stray_folder(tmp_p
     assert (outside / "keep").is_dir()
 
 
+def test_emit_catalog_serves_one_architecture_with_wildcard_dependencies(tmp_path: Path) -> None:
+    """A per-architecture catalogue (<channel>/<varver>/<arch>/) holds that CPU's packages plus NO_ARCH ones."""
+    compiled, noarch = tmp_path / "demo-1.0_1.pkg", tmp_path / "dep-2.0.pkg"
+    fixtures.make_pkg(compiled, abi="FreeBSD:15:aarch64")
+    fixtures.make_pkg(noarch, name="dep", version="2.0")
+
+    assert engine.emit_catalog(tmp_path / "repo" / "aarch64", [compiled, noarch], root=tmp_path) == 2
+
+
+@pytest.mark.parametrize(
+    "abis",
+    [("FreeBSD:15:amd64", "FreeBSD:15:aarch64"), ("FreeBSD:15:amd64", "FreeBSD:16:*"), ("FreeBSD:15:*", "FreeBSD:16:*")],
+)
+def test_emit_catalog_rejects_two_architectures_or_majors(tmp_path: Path, abis: tuple[str, str]) -> None:
+    paths = [tmp_path / "demo-1.0_1.pkg", tmp_path / "dep-2.0.pkg"]
+    fixtures.make_pkg(paths[0], abi=abis[0])
+    fixtures.make_pkg(paths[1], name="dep", version="2.0", abi=abis[1])
+
+    with pytest.raises(engine.BuildRepoError, match="mixed ABIs"):
+        engine.emit_catalog(tmp_path / "repo" / "amd64", paths, root=tmp_path)
+
+
+@pytest.mark.parametrize("dest", ["repo", "repo/aarch64", "repo/sparc64"])
+def test_emit_catalog_takes_a_concrete_abi_only_in_its_own_architecture_folder(tmp_path: Path, dest: str) -> None:
+    source = tmp_path / "demo-1.0_1.pkg"
+    fixtures.make_pkg(source, abi="FreeBSD:15:amd64")
+
+    with pytest.raises(engine.BuildRepoError, match="architecture"):
+        engine.emit_catalog(tmp_path / dest, [source], root=tmp_path)
+
+
 def test_validate_catalogue_name_rejects_traversal() -> None:
     with pytest.raises(engine.BuildRepoError, match="catalog"):
         engine._validate_catalog_name("../escape")

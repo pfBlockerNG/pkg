@@ -832,6 +832,8 @@ def _row_varver(rel: str) -> str:
     matches no matrix varver — callers treat that as "no varver pin".
     """
     parts = rel.replace(os.sep, "/").split("/")
+    if len(parts) >= 3 and parts[-2] in ARCHITECTURES:  # <varver>/<arch>/ (pfBlockerNG/pfBlockerNG#4322)
+        return parts[-3]
     return parts[-2] if len(parts) >= 2 else ""
 
 
@@ -872,7 +874,7 @@ def _join_matrix(rows: list[dict], matrix: list[dict] | None) -> list[tuple[str,
     )  # (edition, minor, channel, version, file)
     for r in rows:
         entries = idx.get(r["abi"], [])
-        if not entries and _is_wildcard_abi(r["abi"]):
+        if not entries:  # either side may be the NO_ARCH wildcard
             entries = [
                 e for e in (matrix or []) if _abi_matches(e.get("abi", ""), r["abi"])
             ]

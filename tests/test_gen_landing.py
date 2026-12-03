@@ -919,6 +919,27 @@ def test_build_edition_sections_pins_a_published_row_to_its_own_varver_dir() -> 
     }
 
 
+def test_build_edition_sections_pins_an_architecture_catalogues_file_to_its_varver() -> None:
+    """pfBlockerNG/pfBlockerNG#4322: a per-architecture package sits in <varver>/<arch>/ and
+    joins the wildcard matrix row of that varver, never every row of its FreeBSD major."""
+    rows = [
+        _pkg("nightly", "d", "1.0", f"FreeBSD:16:{arch}", f"nightly/plus-{ver}/{arch}/d.pkg")
+        for ver in ("26.03", "26.07")
+        for arch in ("amd64", "aarch64")
+    ]
+    matrix = [
+        _mx("FreeBSD:16:*", "26.03", "Plus", "8.5", "py311"),
+        _mx("FreeBSD:16:*", "26.07", "Plus", "8.5", "py311"),
+    ]
+
+    sections = dict(gl.build_edition_sections(rows, matrix))
+
+    assert set(sections) == {"Plus"}
+    assert sorted((r["pfsense_version"], r["rel"]) for r in sections["Plus"]) == sorted(
+        (r["rel"].split("/")[1].removeprefix("plus-"), r["rel"]) for r in rows
+    )
+
+
 def test_build_edition_sections_one_row_per_pfsense_minor_whatever_the_flavor_set() -> None:
     """One row per pfSense minor release per table, each linking a single .pkg (issue #1863).
 

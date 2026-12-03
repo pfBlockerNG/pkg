@@ -10,7 +10,8 @@ from publication_identity import validate_nightly_version as _validate_version
 
 SHA = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
-_ABI = re.compile(r"^FreeBSD:[0-9]+:\*$")
+# One architecture per Nightly leg (pfBlockerNG/pfBlockerNG#4322)
+_ABI = re.compile(r"^FreeBSD:[0-9]+:(?:amd64|aarch64)$")
 _DEP_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._,+-]*\.pkg$")
 _FIELDS = {"abi", "name", "sha256"}
 
@@ -64,9 +65,10 @@ def validate_dep_artifacts(
         if not isinstance(item, Mapping) or set(item) != _FIELDS:
             raise ContractError("dep_artifacts entry exact fields are required")
         abi, name, digest = item["abi"], item["name"], item["sha256"]
-        if abi != leg_abi:
+        # A dependency is NO_ARCH or built for the leg's own architecture
+        if abi not in (leg_abi, leg_abi.rpartition(":")[0] + ":*"):
             raise ContractError(
-                "dep_artifacts entry abi must match the leg wildcard ABI"
+                "dep_artifacts entry abi must match the leg's ABI or its wildcard"
             )
         if (
             not isinstance(name, str)

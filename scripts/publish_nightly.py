@@ -2,7 +2,7 @@
 
 The handoff is treated as untrusted input: every identity, matrix, digest,
 literal build record, dependency declaration, and downloaded package is
-revalidated before the verified per-major builds fan out to compatible ROUTE
+revalidated before the verified per-architecture builds fan out to compatible ROUTE
 rows. Catalogue retention and multi-destination identity use the same local
 publisher modules as tagged Releases. This module never runs git.
 """
@@ -35,11 +35,12 @@ import update_notes
 _CHANNEL = "nightly"
 _LEG_DIR_PREFIX = "nightly-result-"
 
-# Nightly build identity is the exact runtime tuple (issue #2926): the same
-# FreeBSD major may be built more than once with different PHP/Python runtimes,
-# so every build-keyed map, guard, and result-directory suffix is keyed by the
-# complete tuple, never the major alone.
-_BuildKey = tuple[str, str, str]
+# Nightly build identity is the exact runtime tuple (issue #2926) plus the
+# architecture (pfBlockerNG/pfBlockerNG#4322): the same FreeBSD major may be built
+# more than once with different PHP/Python runtimes, once per CPU, so every
+# build-keyed map, guard, and result-directory suffix is keyed by the complete
+# tuple, never the major alone.
+_BuildKey = tuple[str, str, str, str]
 
 
 def _build_key(row: Mapping[str, object]) -> _BuildKey:
@@ -47,12 +48,13 @@ def _build_key(row: Mapping[str, object]) -> _BuildKey:
         str(row["freebsd_major"]),
         str(row["php_version"]),
         str(row["py_flavor"]),
+        str(row.get("arch", "")),
     )
 
 
 def _leg_dirname(row: Mapping[str, object]) -> str:
-    major, php_version, py_flavor = _build_key(row)
-    return f"{_LEG_DIR_PREFIX}{major}-php{php_version}-{py_flavor}"
+    major, php_version, py_flavor, arch = _build_key(row)
+    return f"{_LEG_DIR_PREFIX}{major}-php{php_version}-{py_flavor}-{arch}"
 
 
 class PublishNightlyError(Exception):
@@ -241,8 +243,8 @@ def _validate_handoff(handoff: object, *, source_run_id: str) -> _ValidatedHando
             raise PublishNightlyError(
                 f"handoff build matrix_row is invalid: {exc}"
             ) from exc
-        major, php_version, _py_flavor = key = _build_key(matrix_row)
-        label = f"FreeBSD {major} php{php_version}"
+        major, php_version, _py_flavor, arch = key = _build_key(matrix_row)
+        label = f"FreeBSD {major} php{php_version} {arch}"
         if key in build_keys:
             raise PublishNightlyError(
                 f"handoff builds contain duplicate build tuple {key!r}"
@@ -262,7 +264,7 @@ def _validate_handoff(handoff: object, *, source_run_id: str) -> _ValidatedHando
             )
         try:
             record = pfb_pkg.validate_build_record(
-                record_raw, abi=f"FreeBSD:{major}:amd64"
+                record_raw, abi=f"FreeBSD:{major}:{arch}"
             )
         except pfb_pkg.PkgError as exc:
             raise PublishNightlyError(
@@ -289,7 +291,7 @@ def _validate_handoff(handoff: object, *, source_run_id: str) -> _ValidatedHando
             )
         artifact = nc.validate_artifacts([entry["artifact"]])[0]
         if (
-            artifact["abi"] != f"FreeBSD:{major}:*"
+            artifact["abi"] != f"FreeBSD:{major}:{arch}"
             or artifact["name"] != f"pfSense-pkg-pfBlockerNG-{pkg_version}.pkg"
         ):
             raise PublishNightlyError(
@@ -297,7 +299,7 @@ def _validate_handoff(handoff: object, *, source_run_id: str) -> _ValidatedHando
             )
         dep_artifacts = nc.validate_dep_artifacts(
             entry["dep_artifacts"],
-            leg_abi=f"FreeBSD:{major}:*",
+            leg_abi=f"FreeBSD:{major}:{arch}",
             canonical_name=artifact["name"],
         )
         expected_deps = len(matrix_row.get("extra_pkgs") or [])
@@ -350,17 +352,6 @@ def _verify_builds(
     work_dir: Path,
 ) -> list[_Leg]:
     legs: list[_Leg] = []
-    # Transition compatibility (issue #2926): the producer's pre-tuple contract
-    # uploaded one nightly-result-<major>/ directory per major. The tuple-bearing
-    # directory is authoritative; the legacy directory is consulted only while a
-    # major carries exactly ONE build tuple — with multiple tuples sharing a major
-    # a legacy fallback would be ambiguous, so it is forbidden there.
-    major_counts: dict[str, int] = {}
-    for entry in validated.builds:
-        row = entry["matrix_row"]
-        assert isinstance(row, Mapping)
-        legacy_major = str(row["freebsd_major"])
-        major_counts[legacy_major] = major_counts.get(legacy_major, 0) + 1
     for index, entry in enumerate(validated.builds):
         matrix_row = entry["matrix_row"]
         assert isinstance(matrix_row, Mapping)
@@ -374,13 +365,6 @@ def _verify_builds(
         # from untrusted input.
         pc._validate_asset_name(artifact["name"])
         legdir = results_dir / _leg_dirname(matrix_row)
-        if (
-            not (legdir / artifact["name"]).is_file()
-            and major_counts[key[0]] == 1
-        ):
-            legacy_dir = results_dir / f"{_LEG_DIR_PREFIX}{key[0]}"
-            if (legacy_dir / artifact["name"]).is_file():
-                legdir = legacy_dir
         canonical_path = legdir / artifact["name"]
         if not canonical_path.is_file():
             raise PublishNightlyError(
@@ -458,48 +442,44 @@ def _route_targets(
     route_matrix_rows: Sequence[Mapping[str, object]],
     legs: Sequence[_Leg],
 ) -> dict[str, pr._Target]:
+    """Map every build-role ROUTE row to one catalogue per built architecture,
+    keyed ``<varver>/<arch>`` (pfBlockerNG/pfBlockerNG#4322)."""
     brp = catalogue_engine
     build_rows, _route_only_rows = pc._normalize_route_matrix(route_matrix_rows)
 
     targets: dict[str, pr._Target] = {}
     used_keys: set[_BuildKey] = set()
     for row in build_rows.values():
-        major, php_version, _py_flavor = key = _build_key(row)
-        matches = [leg for leg in legs if leg.key == key]
+        major, php_version, py_flavor, _arch = _build_key(row)
+        matches = [leg for leg in legs if leg.key[:3] == (major, php_version, py_flavor)]
         if not matches:
             raise PublishNightlyError(
                 f"ROUTE build row {row['variant']}/{row['pfsense_version']} "
-                f"(runtime tuple {key!r}) has no built asset"
+                f"(runtime tuple {(major, php_version, py_flavor)!r}) has no built asset"
             )
-        if len(matches) > 1:
-            raise PublishNightlyError(
-                f"ROUTE build row {row['variant']}/{row['pfsense_version']} "
-                f"(runtime tuple {key!r}) matches more than one built asset — "
-                "forged handoff"
-            )
-        leg = matches[0]
         varver = brp.catalog_name_from_version(row["pfsense_version"], row["variant"])
-        if varver in targets:
-            raise PublishNightlyError(
-                f"two ROUTE build rows resolve to the same varver {varver!r}"
-            )
-
-        # Canonical fan-out is per exact runtime tuple; extra_pkgs deps attach
-        # only to ROUTE rows that declare their origin (issue #2383).
-        dependencies: list[pc.VerifiedAsset] = []
-        for dep in leg.dependencies:
-            if not brp._pkg_matches_abi(dep.manifest, f"FreeBSD:{major}:*"):
+        for leg in matches:
+            target_name = f"{varver}/{leg.key[3]}"
+            if target_name in targets:
                 raise PublishNightlyError(
-                    f"{dep.declared_name!r}: dependency ABI does not match FreeBSD major {major}"
+                    f"two ROUTE build rows resolve to the same catalogue {target_name!r}"
                 )
-            if not pr._row_declares_dep(row, dep):
-                continue
-            dependencies.append(dep)
+            # Canonical fan-out is per exact runtime tuple; extra_pkgs deps attach
+            # only to ROUTE rows that declare their origin (issue #2383).
+            dependencies: list[pc.VerifiedAsset] = []
+            for dep in leg.dependencies:
+                if not brp._pkg_matches_abi(dep.manifest, f"FreeBSD:{major}:*"):
+                    raise PublishNightlyError(
+                        f"{dep.declared_name!r}: dependency ABI does not match FreeBSD major {major}"
+                    )
+                if not pr._row_declares_dep(row, dep):
+                    continue
+                dependencies.append(dep)
 
-        targets[varver] = pr._Target(
-            row=row, canonical=leg.canonical, dependencies=dependencies
-        )
-        used_keys.add(key)
+            targets[target_name] = pr._Target(
+                row=row, canonical=leg.canonical, dependencies=dependencies
+            )
+            used_keys.add(leg.key)
 
     unused = {leg.key for leg in legs} - used_keys
     if unused:
@@ -748,9 +728,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--results-dir",
         required=True,
         help=(
-            "directory of downloaded nightly-result-<major>-php<version>-<flavor>/ "
-            "legs (legacy nightly-result-<major>/ accepted while that major has "
-            "exactly one build tuple)"
+            "directory of downloaded nightly-result-<major>-php<version>-<flavor>-<arch>/ legs"
         ),
     )
     parser.add_argument(
