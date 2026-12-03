@@ -37,8 +37,8 @@
 # arch-less since issue #1806 (NO_ARCH); Nightly adds a per-arch leaf named by
 # `uname -p` (issue #4322), so this hook still never calls `pkg`.
 #
-# The emitted conf body is BYTE-IDENTICAL to `build-repo.sh --print-conf` and
-# `catalogue_engine.py --print-conf` (pinned by tests/test_repo_conf_generators.py).
+# The emitted conf body is BYTE-IDENTICAL to scripts/repo_conf.py's render()
+# (pinned by tests/test_repo_generate_hook.py).
 #
 # POSIX sh only; quote all expansions.
 

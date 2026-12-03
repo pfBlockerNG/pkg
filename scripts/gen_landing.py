@@ -81,7 +81,7 @@ PKG_SITE_URL = "https://pkg.pfblockerng.com"
 # from the human listing and the package table.
 CATALOG_META = ("packagesite.pkg", "data.pkg")
 
-# Placeholder catalog-path passed to catalogue_engine.py --print-conf for the
+# Placeholder catalog-path passed to repo_conf.render() for the
 # manual-conf snippet on the landing page. The rc.d hook resolves the box's real
 # varver at boot (plus, on Nightly, its architecture: pfBlockerNG/pfBlockerNG#4322);
 # a hand-written conf must substitute concrete values (e.g. ce-2.8, ce-2.8/amd64).

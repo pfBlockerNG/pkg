@@ -436,7 +436,7 @@ def _write_timeout_stub(root: str) -> str:
 def _seed_box(root: str) -> None:
     """CE 2.8.1 box fixture: /etc/version + /etc/product_label (no 'Plus' -> CE).
 
-    Mirrors _run_hook's fixture in tests/test_repo_conf_generators.py so the hook
+    Mirrors _boot's fixture in tests/test_repo_generate_hook.py so the hook
     resolves the same ce-2.8 varver here.
     """
     etc_dir = os.path.join(root, "etc")
