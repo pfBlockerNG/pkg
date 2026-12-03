@@ -723,6 +723,7 @@ def _mirror_architecture_catalogues(
     parent = site_root / channel / varver
     own = _pool(parent)
     notes = parent / update_notes.NOTES_FILENAME
+    has_notes = notes.is_file() and not notes.is_symlink()  # never publish bytes a link points at
     rebuilt = False
     for arch in catalogue_engine.ARCHITECTURES:
         leaf = parent / arch
@@ -733,13 +734,13 @@ def _mirror_architecture_catalogues(
             and _pool(leaf).keys() == own.keys()
             and all(_files_identical(leaf / name, path) for name, path in own.items())
             and not leaf_notes.is_symlink()
-            and notes.is_file() == leaf_notes.is_file()
-            and (not notes.is_file() or _files_identical(leaf_notes, notes))
+            and has_notes == leaf_notes.is_file()
+            and (not has_notes or _files_identical(leaf_notes, notes))
         ):
             continue
         # The wipe removes every file in the leaf, a symlinked notes.json too, before the notes are copied
         catalogue_engine.emit_catalog(leaf, sorted(own.values()), root=site_root, sign_key=sign_key)
-        if notes.is_file():
+        if has_notes:
             shutil.copy2(notes, leaf_notes)
         rebuilt = True
     return rebuilt

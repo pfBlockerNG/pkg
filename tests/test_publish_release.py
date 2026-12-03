@@ -2910,8 +2910,22 @@ class ArchitectureCatalogueTests(_TempDirTestCase):
         self.assertEqual(outside.read_bytes(), same)
         self.assertFalse((leaf / "notes.json").is_symlink())
 
-    def test_a_package_replaced_under_the_same_name_reaches_each_architecture(self) -> None:
-        # Evicting an undeclared dependency and placing the incoming one can change bytes under one name
+    def test_a_symlinked_notes_file_in_the_catalogue_is_not_copied_into_its_architectures(self) -> None:
+        self._publish("v4.0.0.b1")
+        catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
+        outside = self.tmp / "outside.json"
+        outside.write_bytes(b"outside the site")
+        (catalogue_dir / "notes.json").unlink()
+        (catalogue_dir / "notes.json").symlink_to(outside)
+        shutil.rmtree(catalogue_dir / "amd64")
+
+        self._publish("v4.0.0.b1")
+
+        self.assertTrue(pr._catalogue_descriptor_complete(catalogue_dir / "amd64", root=self.pkg_repo / "docs"))
+        self.assertFalse((catalogue_dir / "amd64" / "notes.json").exists())
+
+    def test_a_package_differing_under_the_same_name_in_an_architecture_catalogue_is_replaced(self) -> None:
+        # The parent's bytes win: evicting a dependency and placing another can change bytes under one name
         self._publish("v4.0.0.b1")
         catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
         leaf = catalogue_dir / "aarch64"
