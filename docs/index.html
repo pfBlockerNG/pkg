@@ -121,8 +121,8 @@ table.autoindex td a{display:inline-flex;align-items:center;min-height:28px}
 # Signed catalogue (issue #2675): the trust anchor is our own ECDSA key, whose
 # fingerprint the boot rc.d hook installs; the fetch is plain HTTP because pkg&#x27;s
 # CA store is Netgate-pinned on pfSense Plus and unreachable from the GUI.
-# The URL is fully resolved for this box&#x27;s edition/version (ADR-39; arch-less/NO_ARCH,
-# issue #1806); the boot rc.d hook updates it on a pfSense OS upgrade.
+# The URL is fully resolved for this box&#x27;s edition/version (ADR-39) and, on Nightly,
+# its architecture (issue #4322); the boot rc.d hook updates it on a pfSense OS upgrade.
 # priority 100 sits above the base Netgate `pfSense` repo so cross-repo
 # resolution (pkg install/upgrade, GUI Install) selects the pfBlockerNG build.
 pfblockerng-stable: {
@@ -137,8 +137,8 @@ pfblockerng-stable: {
 # Signed catalogue (issue #2675): the trust anchor is our own ECDSA key, whose
 # fingerprint the boot rc.d hook installs; the fetch is plain HTTP because pkg&#x27;s
 # CA store is Netgate-pinned on pfSense Plus and unreachable from the GUI.
-# The URL is fully resolved for this box&#x27;s edition/version (ADR-39; arch-less/NO_ARCH,
-# issue #1806); the boot rc.d hook updates it on a pfSense OS upgrade.
+# The URL is fully resolved for this box&#x27;s edition/version (ADR-39) and, on Nightly,
+# its architecture (issue #4322); the boot rc.d hook updates it on a pfSense OS upgrade.
 # priority 100 sits above the base Netgate `pfSense` repo so cross-repo
 # resolution (pkg install/upgrade, GUI Install) selects the pfBlockerNG build.
 pfblockerng-testing: {
@@ -153,8 +153,8 @@ pfblockerng-testing: {
 # Signed catalogue (issue #2675): the trust anchor is our own ECDSA key, whose
 # fingerprint the boot rc.d hook installs; the fetch is plain HTTP because pkg&#x27;s
 # CA store is Netgate-pinned on pfSense Plus and unreachable from the GUI.
-# The URL is fully resolved for this box&#x27;s edition/version (ADR-39; arch-less/NO_ARCH,
-# issue #1806); the boot rc.d hook updates it on a pfSense OS upgrade.
+# The URL is fully resolved for this box&#x27;s edition/version (ADR-39) and, on Nightly,
+# its architecture (issue #4322); the boot rc.d hook updates it on a pfSense OS upgrade.
 # priority 100 sits above the base Netgate `pfSense` repo so cross-repo
 # resolution (pkg install/upgrade, GUI Install) selects the pfBlockerNG build.
 pfblockerng-edge: {
@@ -164,17 +164,17 @@ pfblockerng-edge: {
   fingerprints: &quot;/usr/local/etc/pkg/fingerprints/pfblockerng&quot;,
   priority: 100,
   enabled: yes
-}</pre></div></details></div><div class="card nightly"><h3>Nightly <span class="badge">not for daily use</span></h3><p class="ver">Latest <code>20261202064205.15ccf53</code></p><p class="blurb">Untagged snapshot builds (<code>YYYYMMDDHHMMSS.&lt;7-character source SHA&gt;</code>) from a pinned source SHA. Every invocation builds. <span class="warn">Bleeding edge</span> &mdash; the only guarantee is that CI passed. Nightly versions intentionally sort above semantic versions: moving off Nightly is an explicit repository-qualified downgrade.</p><p class="blurb">Install, upgrade, or switch to this channel (any starting state):</p><div class="snip"><button class="copy" type="button" aria-label="Copy to clipboard">Copy</button><pre>fetch -qo - https://pkg.pfblockerng.com/install.sh | sh -s -- --channel nightly</pre></div><details><summary>Manual conf (advanced)</summary><p class="blurb">The bootstrap auto-detects this; in a hand-written conf, replace <code>&lt;varver&gt;</code> (the edition-version: <code>ce-2.8</code>, <code>plus-26.03</code>, &hellip;) with your box's value.</p><div class="snip"><button class="copy" type="button" aria-label="Copy to clipboard">Copy</button><pre># Generated at boot by pfblockerng_repo_generate (ADR-39) — do not edit; re-run install.sh --channel nightly to change.
+}</pre></div></details></div><div class="card nightly"><h3>Nightly <span class="badge">not for daily use</span></h3><p class="ver">Latest <code>20261202064205.15ccf53</code></p><p class="blurb">Untagged snapshot builds (<code>YYYYMMDDHHMMSS.&lt;7-character source SHA&gt;</code>) from a pinned source SHA. Every invocation builds. <span class="warn">Bleeding edge</span> &mdash; the only guarantee is that CI passed. Nightly versions intentionally sort above semantic versions: moving off Nightly is an explicit repository-qualified downgrade.</p><p class="blurb">Install, upgrade, or switch to this channel (any starting state):</p><div class="snip"><button class="copy" type="button" aria-label="Copy to clipboard">Copy</button><pre>fetch -qo - https://pkg.pfblockerng.com/install.sh | sh -s -- --channel nightly</pre></div><details><summary>Manual conf (advanced)</summary><p class="blurb">The bootstrap auto-detects this; in a hand-written conf, replace <code>&lt;varver&gt;</code> (the edition-version: <code>ce-2.8</code>, <code>plus-26.03</code>, &hellip;) with your box's value, and <code>&lt;arch&gt;</code> with its <code>uname -p</code> (<code>amd64</code> or <code>aarch64</code>).</p><div class="snip"><button class="copy" type="button" aria-label="Copy to clipboard">Copy</button><pre># Generated at boot by pfblockerng_repo_generate (ADR-39) — do not edit; re-run install.sh --channel nightly to change.
 # pfBlockerNG (nightly channel) — self-hosted pkg repository (ADR-17).
 # Signed catalogue (issue #2675): the trust anchor is our own ECDSA key, whose
 # fingerprint the boot rc.d hook installs; the fetch is plain HTTP because pkg&#x27;s
 # CA store is Netgate-pinned on pfSense Plus and unreachable from the GUI.
-# The URL is fully resolved for this box&#x27;s edition/version (ADR-39; arch-less/NO_ARCH,
-# issue #1806); the boot rc.d hook updates it on a pfSense OS upgrade.
+# The URL is fully resolved for this box&#x27;s edition/version (ADR-39) and, on Nightly,
+# its architecture (issue #4322); the boot rc.d hook updates it on a pfSense OS upgrade.
 # priority 100 sits above the base Netgate `pfSense` repo so cross-repo
 # resolution (pkg install/upgrade, GUI Install) selects the pfBlockerNG build.
 pfblockerng-nightly: {
-  url: &quot;https://pkg.pfblockerng.com/nightly/&lt;varver&gt;&quot;,
+  url: &quot;https://pkg.pfblockerng.com/nightly/&lt;varver&gt;/&lt;arch&gt;&quot;,
   mirror_type: none,
   signature_type: fingerprints,
   fingerprints: &quot;/usr/local/etc/pkg/fingerprints/pfblockerng&quot;,

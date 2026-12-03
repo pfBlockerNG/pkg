@@ -376,12 +376,12 @@ pfb_emit_embedded_hook() {
 # scripts/catalogue_engine.py exactly, including that strip: a live box's
 # /etc/version can carry a pre-release suffix the matrix's version never does
 # (issue #1786), and the producers strip it identically so a pre-release box and
-# the publisher agree on one catalog dir (issue #1965). Arch-less since issue #1806 (NO_ARCH) — the catalog
-# no longer has a per-arch leaf, so this hook no longer calls `pkg` at all (it
-# used to read `pkg config abi` only to derive that leaf).
+# the publisher agree on one catalog dir (issue #1965). Tagged channels are
+# arch-less since issue #1806 (NO_ARCH); Nightly adds a per-arch leaf named by
+# `uname -p` (issue #4322), so this hook still never calls `pkg`.
 #
-# The emitted conf body is BYTE-IDENTICAL to `build-repo.sh --print-conf` and
-# `catalogue_engine.py --print-conf` (pinned by tests/test_repo_conf_generators.py).
+# The emitted conf body is BYTE-IDENTICAL to scripts/repo_conf.py's render()
+# (pinned by tests/test_repo_generate_hook.py).
 #
 # POSIX sh only; quote all expansions.
 
@@ -403,7 +403,7 @@ name="pfblockerng_repo_generate"
 # via env for tests.
 #
 # One path per channel repository (issue #2148). The four channel repos each own
-# a <channel>/<varver>/ catalogue serving the ONE canonical package. A box
+# a <channel>/<varver>/ catalogue (<varver>/<arch>/ on Nightly) serving the ONE canonical package. A box
 # subscribes to exactly ONE of these — the orphan guard in _regen_one() is what
 # keeps regeneration from re-enabling a channel the user switched away from. The
 # legacy shared release repo (pfblockerng.conf, pre-#2148) is retired by the
@@ -435,10 +435,11 @@ PFB_FALLBACK_BASE_URL="http://${REPO_HOST}"
 
 CONF_PRIORITY=100
 
-# Detect this box's catalog subtree "<varver>" (e.g. "ce-2.8") — arch-less
-# since issue #1806 (NO_ARCH). Returns 1 (no output) if the version can't be
-# resolved — the caller then leaves the existing conf untouched rather than
-# writing a malformed URL.
+# Detect this box's catalog subtree for channel $1: "<varver>" (e.g. "ce-2.8"),
+# and for Nightly "<varver>/<arch>" (e.g. "ce-2.8/amd64"; one catalogue per
+# architecture, issue #4322). Returns 1 (no output) if the version or a known
+# architecture can't be resolved — the caller then leaves the existing conf
+# untouched rather than writing a malformed URL.
 _detect_catalog() {
     # Edition: lowercase prefix matching catalogue_engine.py (ce | plus).
     if grep -q 'Plus' "${PFB_PRODUCT_LABEL}" 2>/dev/null; then
@@ -454,12 +455,23 @@ _detect_catalog() {
     [ -r "${PFB_VERSION_FILE}" ] && IFS= read -r _dc_ver < "${PFB_VERSION_FILE}"
     _dc_mm="$(printf '%s' "${_dc_ver}" | cut -d- -f1 | cut -d. -f1,2)"
     [ -n "${_dc_mm}" ] || return 1
-    printf '%s-%s' "${_dc_edition}" "${_dc_mm}"
+    if [ "$1" != 'nightly' ]; then
+        printf '%s-%s' "${_dc_edition}" "${_dc_mm}"
+        return 0
+    fi
+    # One Nightly catalogue per architecture (#4322), named as `uname -p` names it.
+    _dc_arch="${PFB_MACHINE:-$(/usr/bin/uname -p)}"
+    case "${_dc_arch}" in
+        amd64 | aarch64) ;;
+        *) return 1 ;;
+    esac
+    printf '%s-%s/%s' "${_dc_edition}" "${_dc_mm}" "${_dc_arch}"
 }
 
 # Recover the catalog base a conf was last generated from. $1 = conf path,
-# $2 = channel word. The canonical url is "<base>/<channel>/<varver>", so the
-# base is what is left after stripping the two trailing segments — and the
+# $2 = channel word. The canonical url is "<base>/<channel>/<varver>", with an
+# "/<arch>" leaf on Nightly (#4322), so the base is what is left after stripping
+# the trailing segments — and the
 # channel segment MUST equal this conf's own channel, which is what makes the
 # url recognisably one this hook wrote.
 #
@@ -493,6 +505,11 @@ _base_from_conf() {
     # One trailing slash is still our shape — a conf frozen as foreign over it
     # would sit on a stale varver forever after an OS upgrade.
     _bc_url="${_bc_url%/}"
+    if [ "${_bc_channel}" = 'nightly' ]; then
+        case "${_bc_url##*/}" in
+            amd64 | aarch64) _bc_url="${_bc_url%/*}" ;;
+        esac
+    fi
     _bc_head="${_bc_url%/*}"
     [ "${_bc_head}" != "${_bc_url}" ] || return 2
     # The trailing segment must be shaped like the varver _detect_catalog()
@@ -625,8 +642,8 @@ _emit_conf() {
 # Generated at boot by pfblockerng_repo_generate (ADR-39) — do not edit; re-run install.sh --channel ${_ec_channel} to change.
 # pfBlockerNG (${_ec_channel} channel) — self-hosted pkg repository (ADR-17).
 $(_conf_trust_comment "${_ec_url}")
-# The URL is fully resolved for this box's edition/version (ADR-39; arch-less/NO_ARCH,
-# issue #1806); the boot rc.d hook updates it on a pfSense OS upgrade.
+# The URL is fully resolved for this box's edition/version (ADR-39) and, on Nightly,
+# its architecture (issue #4322); the boot rc.d hook updates it on a pfSense OS upgrade.
 # priority ${CONF_PRIORITY} sits above the base Netgate \`pfSense\` repo so cross-repo
 # resolution (pkg install/upgrade, GUI Install) selects the pfBlockerNG build.
 ${_ec_repo}: {
@@ -658,13 +675,15 @@ _regen_one() {
         if [ "${_ro_rc}" -eq 1 ]; then
             _ro_base="${PFB_FALLBACK_BASE_URL}"
         elif [ "${_ro_rc}" -ne 0 ]; then
-            printf '[%s] WARNING: %s carries a url this hook did not write (expected <base>/%s/<varver>) — leaving it unchanged; re-run install.sh --channel %s to re-point it\n' \
-                "${name}" "${_ro_conf}" "${_ro_channel}" "${_ro_channel}" >&2
+            _ro_shape='<varver>'
+            [ "${_ro_channel}" != 'nightly' ] || _ro_shape='<varver>/<arch>'
+            printf '[%s] WARNING: %s carries a url this hook did not write (expected <base>/%s/%s) — leaving it unchanged; re-run install.sh --channel %s to re-point it\n' \
+                "${name}" "${_ro_conf}" "${_ro_channel}" "${_ro_shape}" "${_ro_channel}" >&2
             return 0
         fi
     fi
-    _ro_catalog="$(_detect_catalog)" || {
-        printf '[%s] WARNING: variant detection failed — leaving %s unchanged\n' \
+    _ro_catalog="$(_detect_catalog "${_ro_channel}")" || {
+        printf '[%s] WARNING: variant or architecture detection failed — leaving %s unchanged\n' \
             "${name}" "${_ro_conf}" >&2
         return 0
     }
@@ -875,17 +894,22 @@ pfb_channel_install() {
             ;;
     esac
     # The value must be plain catalogue coordinates: no control characters (a
-    # double quote is already impossible in the extracted value) and exactly one
-    # <varver> path segment after the channel.
+    # double quote is already impossible in the extracted value) and exactly the
+    # <varver> path segment after the channel, plus /<arch> on Nightly (one Nightly
+    # catalogue per architecture, #4322).
     if printf '%s' "${_catalog_url}" | grep -q '[[:cntrl:]]'; then
         die 4 "the candidate conf's url value carries control characters — refusing to probe or activate"
     fi
-    _catalog_varver="${_catalog_url#"${PFB_BASE_URL%/}/${PFB_CHANNEL}/"}"
-    case "${_catalog_varver}" in
-        '' | */*)
-            die 4 "the candidate conf's url value is not <base>/<channel>/<varver> ('${_catalog_url}') — refusing to probe or activate"
-            ;;
+    _catalog_leaf="${_catalog_url#"${PFB_BASE_URL%/}/${PFB_CHANNEL}/"}"
+    case "${PFB_CHANNEL}:${_catalog_leaf}" in
+        nightly:?*/?*) case "${_catalog_leaf}" in */*/*) _catalog_leaf='' ;; esac ;;
+        nightly:* | *:*/* | *:) _catalog_leaf='' ;;
     esac
+    if [ -z "${_catalog_leaf}" ]; then
+        _catalog_shape='<varver>'
+        [ "${PFB_CHANNEL}" != 'nightly' ] || _catalog_shape='<varver>/<arch>'
+        die 4 "the candidate conf's url value is not <base>/<channel>/${_catalog_shape} ('${_catalog_url}') — refusing to probe or activate"
+    fi
     # The URL must be byte-identical to what pkg(8) reads back out of the activated
     # conf: UCL — pkg's conf grammar — expands `$IDENT`/`${...}` references and a
     # backslash escapes the next character, so a url value carrying either would
