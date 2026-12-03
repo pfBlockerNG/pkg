@@ -2922,7 +2922,9 @@ class ArchitectureCatalogueTests(_TempDirTestCase):
         self._publish("v4.0.0.b1")
 
         self.assertTrue(pr._catalogue_descriptor_complete(catalogue_dir / "amd64", root=self.pkg_repo / "docs"))
-        self.assertFalse((catalogue_dir / "amd64" / "notes.json").exists())
+        for arch in ("amd64", "aarch64"):
+            self.assertFalse((catalogue_dir / arch / "notes.json").exists(), arch)
+        self.assertTrue(self._publish("v4.0.0.b1").noop)
 
     def test_a_package_differing_under_the_same_name_in_an_architecture_catalogue_is_replaced(self) -> None:
         # The parent's bytes win: evicting a dependency and placing another can change bytes under one name
