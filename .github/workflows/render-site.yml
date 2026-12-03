@@ -11,6 +11,7 @@ on:
       - scripts/install.sh
       - scripts/pfblockerng_repo_generate.sh
       - scripts/repo_conf.py
+      - scripts/catalogue_engine.py
       - scripts/pfb_pkg.py
       - publication/compatibility-route-matrix.json
 

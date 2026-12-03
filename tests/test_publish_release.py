@@ -2818,6 +2818,41 @@ class ArchitectureCatalogueTests(_TempDirTestCase):
         self.assertFalse(report.noop)
         self._assert_mirrored(catalogue_dir)
 
+    def test_a_catalogue_outside_the_runs_destinations_is_left_alone(self) -> None:
+        # The staged live gate rejects a touched catalogue whose channel is not a destination
+        assets_dir = self.new_assets_dir()
+        _populate_assets_dir(assets_dir, channel="stable", rows=(ROW_CE,), source_tag="v3.3.10")
+        _run(
+            pkg_repo=self.pkg_repo,
+            assets_dir=assets_dir,
+            rows=(ROW_CE,),
+            channel="stable",
+            destinations='["stable","testing"]',
+            tag="v3.3.10",
+        )
+        older = [self.pkg_repo / "docs" / channel / "ce-2.8" for channel in ("stable", "testing")]
+        for catalogue_dir in older:
+            for arch in ("amd64", "aarch64"):
+                shutil.rmtree(catalogue_dir / arch)  # published before the mirror existed
+
+        report = self._publish("v4.0.0.b1")
+
+        self.assertEqual(report.touched, (("edge", "ce-2.8"),))
+        for catalogue_dir in older:
+            self.assertFalse((catalogue_dir / "amd64").exists(), catalogue_dir)
+
+    def test_rebuilding_the_catalogue_leaves_identical_architecture_catalogues_untouched(self) -> None:
+        # A re-signed leaf would defeat the publisher's signature-only filter
+        self._publish("v4.0.0.b1")
+        catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
+        leaf = _tree_snapshot(catalogue_dir / "amd64")
+        (catalogue_dir / "packagesite.pkg").write_bytes(b"damaged")
+
+        report = self._publish("v4.0.0.b1")
+
+        self.assertEqual(report.touched, (("edge", "ce-2.8"),))
+        self.assertEqual(_tree_snapshot(catalogue_dir / "amd64"), leaf)
+
     def test_an_identical_republish_with_mirrored_catalogues_is_a_noop(self) -> None:
         self._publish("v4.0.0.b1")
 

@@ -25,7 +25,7 @@ def test_emit_catalog_writes_installable_descriptors(tmp_path: Path) -> None:
 
 
 def test_emit_catalog_replaces_its_own_files_and_keeps_subfolders(tmp_path: Path) -> None:
-    """A rebuild of nightly/<varver> must not delete the per-architecture catalogues inside it."""
+    """A rebuild of <channel>/<varver> must not delete the per-architecture catalogues inside it."""
     packages = tmp_path / "packages"
     packages.mkdir()
     old, new = packages / "demo-1.0_1.pkg", packages / "demo-1.0_2.pkg"

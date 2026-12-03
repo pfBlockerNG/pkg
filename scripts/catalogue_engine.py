@@ -558,8 +558,8 @@ def catalog_name_from_version(
 # Orchestration
 # --------------------------------------------------------------------------- #
 
-# A catalog_name segment is a rm-rf'd + rebuilt path component (_write_catalog_dir
-# shutil.rmtree()s it) — same safety rule as build-repo.sh's --varver guard, tightened
+# A catalog_name segment is a wiped + rebuilt path component (_write_catalog_dir
+# deletes its contents, keeping only per-architecture sub-catalogues) — same safety rule as build-repo.sh's --varver guard, tightened
 # to lowercase-only. '/' is allowed only BETWEEN segments (a legitimate catalog_name
 # carries a channel prefix, e.g. "nightly/plus-26.03"). BOTH ends are alphanumeric so a
 # segment can never open or close with '-' or '.': every real varver does (ce-2.8,
@@ -648,7 +648,7 @@ def _write_catalog_dir(
     # eliminate it (only an O_NOFOLLOW/dir_fd walk would). Issue #1972.
     _require_contained(root, dest)
     # Keeps the per-architecture catalogues inside it (<channel>/<varver>/<arch>/, pfBlockerNG/pfBlockerNG#4322)
-    if dest.is_dir() and not dest.is_symlink():
+    if dest.is_dir():
         for entry in dest.iterdir():
             if entry.is_symlink() or not entry.is_dir():
                 entry.unlink()
@@ -705,7 +705,7 @@ def _require_contained(root: Path, dest: Path) -> Path:
     name guard structurally cannot make.
 
     A symlinked LEAF is refused outright even when it points back inside the root: the
-    catalog directory is wiped and recreated, so it has to be a real directory this
+    catalog directory's contents are wiped and rebuilt, so it has to be a real directory this
     tool owns (``rmtree`` declines a symlink, which would surface as a raw ``OSError``).
     """
     resolved_root = root.resolve()

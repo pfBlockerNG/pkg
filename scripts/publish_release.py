@@ -601,15 +601,15 @@ def publish(
 
     for varver in sorted(targets):
         for channel in intake.destinations:
-            _require_safe_catalogue_destination(
-                site_root / channel / varver, root=site_root
-            )
+            for dest in (varver, *(f"{varver}/{arch}" for arch in catalogue_engine.ARCHITECTURES)):
+                _require_safe_catalogue_destination(site_root / channel / dest, root=site_root)
 
     notes_items = update_notes.release_items(notes_body or "")
     expected_public = _expected_public_member(sign_key)
     touched: list[tuple[str, str]] = []
     skipped: list[tuple[str, str, str, str]] = []
     source_index: dict[Path, list[tuple[str, str]]] = {}
+    published: list[tuple[str, str]] = []
     for varver in sorted(targets):
         target = targets[varver]
         asset_map = _asset_map(target)
@@ -664,6 +664,7 @@ def publish(
                 source_index.setdefault(
                     target.canonical.work_path.resolve(), []
                 ).append((channel, varver))
+                published.append((channel, varver))
             evicted = ca.prune_retained(site_root, channel, varver)
             if changed or evicted:
                 ca.regenerate_catalogue(site_root, channel, varver, sign_key=sign_key)
@@ -688,66 +689,62 @@ def publish(
     if source_index:
         ca.verify_multi_destination_identity(site_root, source_index)
 
-    for channel, varver in _mirror_architecture_catalogues(
-        site_root, set(touched), expected_public, sign_key
-    ):
-        if (channel, varver) not in touched:
-            touched.append((channel, varver))
+    for channel, varver in published:
+        if _mirror_architecture_catalogues(site_root, channel, varver, expected_public, sign_key):
+            if (channel, varver) not in touched:
+                touched.append((channel, varver))
 
     return PublishReport(touched=tuple(touched), skipped=tuple(skipped))
 
 
+def _pool(catalogue_dir: Path) -> dict[str, Path]:
+    """The package files of a catalogue, without its descriptors."""
+    return {
+        p.name: p
+        for p in catalogue_dir.glob("*.pkg")
+        if p.is_file() and p.name not in catalogue_engine._CATALOG_PKG_FILES
+    }
+
+
 def _mirror_architecture_catalogues(
     site_root: Path,
-    rebuilt: set[tuple[str, str]],
+    channel: str,
+    varver: str,
     expected_public: bytes | None,
     sign_key: Path | None,
-) -> list[tuple[str, str]]:
-    """Mirror every tagged catalogue into ``<varver>/<arch>/`` (pfBlockerNG/pfBlockerNG#4322).
+) -> bool:
+    """Make ``<varver>/<arch>/`` serve what ``<varver>/`` serves (pfBlockerNG/pfBlockerNG#4322).
 
-    The last 4.0 update points boxes at the per-architecture catalogues, so each one serves exactly what
-    its arch-less parent serves. A leaf is rebuilt when its parent was, or when it is missing, differs,
-    is incomplete, or lacks the signing key. Returns the parents whose leaves were rebuilt.
+    The last 4.0 update points boxes at the per-architecture catalogues. A leaf is rebuilt only when it is
+    missing, incomplete, lacks the signing key, or differs from its parent in packages or notes, so an
+    unchanged leaf is never re-signed. Returns whether any leaf was rebuilt.
     """
-    brp = catalogue_engine
-    mirrored: list[tuple[str, str]] = []
-    for channel in sorted(ca._KNOWN_CHANNELS - {"nightly"}):
-        channel_dir = site_root / channel
-        if not channel_dir.is_dir() or channel_dir.is_symlink():
+    parent = site_root / channel / varver
+    own = _pool(parent)
+    notes = parent / update_notes.NOTES_FILENAME
+    rebuilt = False
+    for arch in catalogue_engine.ARCHITECTURES:
+        leaf = parent / arch
+        leaf_notes = leaf / update_notes.NOTES_FILENAME
+        if (
+            _catalogue_descriptor_complete(leaf, root=site_root)
+            and (expected_public is None or _catalogue_carries_key(leaf, expected_public))
+            and _pool(leaf).keys() == own.keys()
+            and all(_files_identical(leaf / name, path) for name, path in own.items())
+            and notes.is_file() == leaf_notes.is_file()
+            and (not notes.is_file() or _files_identical(leaf_notes, notes))
+        ):
             continue
-        for parent in sorted(channel_dir.iterdir()):
-            if parent.is_symlink() or not (parent / "meta.conf").is_file():
-                continue
-            own = {
-                p.name: p
-                for p in parent.glob("*.pkg")
-                if p.is_file() and p.name not in brp._CATALOG_PKG_FILES
-            }
-            for arch in brp.ARCHITECTURES:
-                leaf = parent / arch
-                _require_safe_catalogue_destination(leaf, root=site_root)
-                current = (
-                    (channel, parent.name) not in rebuilt
-                    and _catalogue_descriptor_complete(leaf, root=site_root)
-                    and (expected_public is None or _catalogue_carries_key(leaf, expected_public))
-                    and {p.name for p in leaf.glob("*.pkg") if p.name not in brp._CATALOG_PKG_FILES} == set(own)
-                    and all(_files_identical(leaf / name, path) for name, path in own.items())
-                )
-                if current:
-                    continue
-                leaf.mkdir(exist_ok=True)
-                for stale in leaf.glob("*.pkg"):
-                    if stale.name not in own and stale.name not in brp._CATALOG_PKG_FILES:
-                        stale.unlink()
-                for name, path in own.items():
-                    shutil.copy2(path, leaf / name)
-                notes = parent / update_notes.NOTES_FILENAME
-                if notes.is_file():
-                    shutil.copy2(notes, leaf / update_notes.NOTES_FILENAME)
-                ca.regenerate_catalogue(site_root, channel, f"{parent.name}/{arch}", sign_key=sign_key)
-                if (channel, parent.name) not in mirrored:
-                    mirrored.append((channel, parent.name))
-    return mirrored
+        leaf.mkdir(exist_ok=True)
+        for stale in _pool(leaf).values():
+            stale.unlink()
+        for name, path in own.items():
+            shutil.copy2(path, leaf / name)
+        if notes.is_file():
+            shutil.copy2(notes, leaf_notes)
+        ca.regenerate_catalogue(site_root, channel, f"{varver}/{arch}", sign_key=sign_key)
+        rebuilt = True
+    return rebuilt
 
 
 def _load_compatibility_route_matrix(
