@@ -716,7 +716,8 @@ def _mirror_architecture_catalogues(
     """Make ``<varver>/<arch>/`` serve what ``<varver>/`` serves (pfBlockerNG/pfBlockerNG#4322).
 
     The last 4.0 update points boxes at the per-architecture catalogues. A leaf is rebuilt only when it is
-    missing, incomplete, lacks the signing key, or differs from its parent in packages or notes, so an
+    missing, incomplete (its descriptors check each package's bytes), lacks the signing key, or
+    differs from its parent in package names or notes, so an
     unchanged leaf is never re-signed. Returns whether any leaf was rebuilt.
     """
     parent = site_root / channel / varver
@@ -730,19 +731,14 @@ def _mirror_architecture_catalogues(
             _catalogue_descriptor_complete(leaf, root=site_root)
             and (expected_public is None or _catalogue_carries_key(leaf, expected_public))
             and _pool(leaf).keys() == own.keys()
-            and all(_files_identical(leaf / name, path) for name, path in own.items())
             and notes.is_file() == leaf_notes.is_file()
             and (not notes.is_file() or _files_identical(leaf_notes, notes))
         ):
             continue
-        leaf.mkdir(exist_ok=True)
-        for stale in _pool(leaf).values():
-            stale.unlink()
-        for name, path in own.items():
-            shutil.copy2(path, leaf / name)
+        # The wipe removes every file in the leaf, a symlinked notes.json too, before the notes are copied
+        catalogue_engine.emit_catalog(leaf, sorted(own.values()), root=site_root, sign_key=sign_key)
         if notes.is_file():
             shutil.copy2(notes, leaf_notes)
-        ca.regenerate_catalogue(site_root, channel, f"{varver}/{arch}", sign_key=sign_key)
         rebuilt = True
     return rebuilt
 

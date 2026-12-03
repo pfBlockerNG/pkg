@@ -44,6 +44,21 @@ def test_emit_catalog_replaces_its_own_files_and_keeps_subfolders(tmp_path: Path
     assert (leaf / "packagesite.pkg").is_file()
 
 
+def test_emit_catalog_unlinks_a_symlinked_entry_and_removes_a_stray_folder(tmp_path: Path) -> None:
+    source = tmp_path / "demo-1.0_1.pkg"
+    fixtures.make_pkg(source)
+    output, outside = tmp_path / "repo", tmp_path / "outside"
+    (outside / "keep").mkdir(parents=True)
+    engine.emit_catalog(output, [source], root=tmp_path)
+    (output / "linked").symlink_to(outside, target_is_directory=True)
+    (output / "stray").mkdir()
+
+    engine.emit_catalog(output, [source], root=tmp_path)
+
+    assert not (output / "linked").exists() and not (output / "stray").exists()
+    assert (outside / "keep").is_dir()
+
+
 def test_validate_catalogue_name_rejects_traversal() -> None:
     with pytest.raises(engine.BuildRepoError, match="catalog"):
         engine._validate_catalog_name("../escape")
