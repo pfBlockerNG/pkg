@@ -2372,5 +2372,6 @@ def test_a_catalogue_leaf_of_the_wrong_shape_is_refused_before_any_fetch(channel
         proc = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
 
         assert proc.returncode == 4, proc.stdout + proc.stderr
-        assert "is not <base>/<channel>/<varver>" in proc.stderr, proc.stderr
+        shape = "<varver>/<arch>" if channel == "nightly" else "<varver>"
+        assert f"is not <base>/<channel>/{shape} (" in proc.stderr, proc.stderr
         assert not _fetch_log(root).exists(), "no fetch may run"

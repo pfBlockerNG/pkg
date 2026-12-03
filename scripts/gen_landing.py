@@ -676,17 +676,18 @@ def _manual_conf_details(conf_fn: Callable[[str], str], channel: str) -> str:
     each owns its own repo/conf (``pfblockerng-<channel>``), unlike the legacy shared
     release repo.
     """
+    arch_note = (
+        ", and <code>&lt;arch&gt;</code> with its <code>uname -p</code> ("
+        + " or ".join(f"<code>{a}</code>" for a in ARCHITECTURES)
+        + ")"
+        if channel == "nightly"
+        else ""
+    )
     return (
         "<details><summary>Manual conf (advanced)</summary>"
         '<p class="blurb">The bootstrap auto-detects this; in a hand-written conf, replace '
         "<code>&lt;varver&gt;</code> (the edition-version: <code>ce-2.8</code>, <code>plus-26.03</code>, &hellip;) "
-        "with your box's value"
-        + (
-            ", and <code>&lt;arch&gt;</code> with its <code>uname -p</code> (<code>amd64</code> or <code>aarch64</code>)"
-            if channel == "nightly"
-            else ""
-        )
-        + ".</p>"
+        f"with your box's value{arch_note}.</p>"
         f"{_copyable(_esc(conf_fn(channel)))}</details>"
     )
 
