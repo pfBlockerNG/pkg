@@ -5,12 +5,14 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
+from pfb_pkg import ARCH_TRIPLETS
 from publication_identity import combined_nightly_input_digest as _combined_digest
 from publication_identity import validate_nightly_version as _validate_version
 
 SHA = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
-_ABI = re.compile(r"^FreeBSD:[0-9]+:\*$")
+# One architecture per Nightly leg (pfBlockerNG/pfBlockerNG#4322)
+_ABI = re.compile(rf"^FreeBSD:[0-9]+:(?:{'|'.join(ARCH_TRIPLETS)})$")
 _DEP_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._,+-]*\.pkg$")
 _FIELDS = {"abi", "name", "sha256"}
 
@@ -66,7 +68,7 @@ def validate_dep_artifacts(
         abi, name, digest = item["abi"], item["name"], item["sha256"]
         if abi != leg_abi:
             raise ContractError(
-                "dep_artifacts entry abi must match the leg wildcard ABI"
+                "dep_artifacts entry abi must match the leg ABI"
             )
         if (
             not isinstance(name, str)

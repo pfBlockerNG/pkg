@@ -322,6 +322,16 @@ class VarverValidationTests(_TempDirTestCase):
         self.assertIn("invalid varver", str(ctx.exception))
         self.assertIn("ONE segment", str(ctx.exception))
 
+    def test_varver_names_an_architecture_catalogue_only_for_a_known_architecture(self) -> None:
+        # pfBlockerNG/pfBlockerNG#4322: <varver>/<arch> is a catalogue; any other second segment is not
+        out = self.tmp / "out"
+        leaf = out / "stable" / "ce-2.8" / "aarch64"
+        _drop(leaf, _dep_pkg(self.tmp, local_name="dep-3.4.0.pkg"))
+        ca.regenerate_catalogue(out, "stable", "ce-2.8/aarch64")
+        self.assertTrue((leaf / "packagesite.pkg").is_file())
+        self._assert_varver_rejected("ce-2.8/sparc64", "ONE segment")
+        self._assert_varver_rejected("ce-2.8/amd64/x", "ONE segment")
+
     def test_varver_traversal_prefix_rejected(self) -> None:
         self._assert_varver_rejected("../ce-2.8", "ONE segment")
 
