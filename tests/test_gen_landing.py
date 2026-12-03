@@ -616,6 +616,26 @@ def test_collect_packages_skips_the_frozen_archless_nightly_beside_its_architect
     )
 
 
+def test_collect_packages_lists_a_nightly_arch_package_named_like_its_frozen_parent(tmp_path: Path) -> None:
+    """pfBlockerNG/pfBlockerNG#4322: an architecture's Nightly build may share its filename with
+    the frozen arch-less build; the frozen one is skipped, so the architecture's must stay listed."""
+    site = tmp_path / "site"
+    layout = {
+        f"nightly/ce-2.8/{_CANON}-3.pkg": "FreeBSD:15:*",
+        f"nightly/ce-2.8/amd64/{_CANON}-3.pkg": "FreeBSD:15:amd64",
+    }
+    for rel in layout:
+        _touch(site / rel)
+
+    def fake_read(path: str) -> dict[str, Any]:
+        rel = os.path.relpath(path, site)
+        return {"name": _CANON, "version": "3", "abi": layout[rel]}
+
+    pkgs = gl.collect_packages(str(site), read_manifest=fake_read)
+
+    assert [p["rel"] for p in pkgs] == [f"nightly/ce-2.8/amd64/{_CANON}-3.pkg"]
+
+
 def test_collect_packages_excludes_dependency_packages(tmp_path: Path) -> None:
     """A dependency package we publish is never treated as a pfBlockerNG build (issue #1863).
 

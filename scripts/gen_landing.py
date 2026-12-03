@@ -312,15 +312,17 @@ def collect_packages(
             if not is_package_file(fname):
                 continue
             path = os.path.join(dirpath, fname)
-            # pfBlockerNG/pfBlockerNG#4322: a per-architecture catalogue mirroring its parent's file
-            if os.path.basename(dirpath) in ARCHITECTURES and os.path.isfile(
-                os.path.join(os.path.dirname(dirpath), fname)
-            ):
-                continue
             rel = os.path.relpath(path, site)
             channel = channel_of_path(rel)
             if channel is None:
                 continue  # unrecognized top-level dir — not a channel; browsable only
+            # pfBlockerNG/pfBlockerNG#4322: a tagged per-architecture catalogue mirroring its parent's file
+            if (
+                channel != "nightly"
+                and os.path.basename(dirpath) in ARCHITECTURES
+                and os.path.isfile(os.path.join(os.path.dirname(dirpath), fname))
+            ):
+                continue
             # The last arch-less nightly stays served but frozen once its architectures exist
             if channel == "nightly" and any(os.path.isdir(os.path.join(dirpath, a)) for a in ARCHITECTURES):
                 continue
@@ -1145,9 +1147,9 @@ def eol_versions(
     channel-keyed, and was always meant to show one "last served" row per pfSense
     version regardless of which channel(s) still carry it.
 
-    Returns ``(edition_key, pfsense_version, row)`` triples — one per (EOL pfSense version,
-    ABI) combination — in deterministic order: CE before Plus, older pfSense version before
-    newer within each edition, ABI alphabetically within each version.
+    Returns ``(edition_key, pfsense_version, row)`` triples — one per EOL pfSense version,
+    whatever its architectures and flavors (issue #1863) — ordered by edition (CE before
+    Plus), then pfBlockerNG version and pfSense version, newest first.
     """
     eol_entries = [e for e in (matrix or []) if e.get("role") == "route-only"]
     if not eol_entries:
