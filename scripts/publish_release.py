@@ -601,15 +601,15 @@ def publish(
 
     for varver in sorted(targets):
         for channel in intake.destinations:
-            _require_safe_catalogue_destination(
-                site_root / channel / varver, root=site_root
-            )
+            for dest in (varver, *(f"{varver}/{arch}" for arch in catalogue_engine.ARCHITECTURES)):
+                _require_safe_catalogue_destination(site_root / channel / dest, root=site_root)
 
     notes_items = update_notes.release_items(notes_body or "")
     expected_public = _expected_public_member(sign_key)
     touched: list[tuple[str, str]] = []
     skipped: list[tuple[str, str, str, str]] = []
     source_index: dict[Path, list[tuple[str, str]]] = {}
+    published: list[tuple[str, str]] = []
     for varver in sorted(targets):
         target = targets[varver]
         asset_map = _asset_map(target)
@@ -664,6 +664,7 @@ def publish(
                 source_index.setdefault(
                     target.canonical.work_path.resolve(), []
                 ).append((channel, varver))
+                published.append((channel, varver))
             evicted = ca.prune_retained(site_root, channel, varver)
             if changed or evicted:
                 ca.regenerate_catalogue(site_root, channel, varver, sign_key=sign_key)
@@ -688,7 +689,61 @@ def publish(
     if source_index:
         ca.verify_multi_destination_identity(site_root, source_index)
 
+    # Only this run's catalogues: the staged live gate rejects a touched channel outside its destinations
+    for channel, varver in dict.fromkeys([*published, *touched]):
+        if _mirror_architecture_catalogues(site_root, channel, varver, expected_public, sign_key):
+            if (channel, varver) not in touched:
+                touched.append((channel, varver))
+
     return PublishReport(touched=tuple(touched), skipped=tuple(skipped))
+
+
+def _pool(catalogue_dir: Path) -> dict[str, Path]:
+    """The package files of a catalogue, without its descriptors."""
+    return {
+        p.name: p
+        for p in catalogue_dir.glob("*.pkg")
+        if p.is_file() and p.name not in catalogue_engine._CATALOG_PKG_FILES
+    }
+
+
+def _mirror_architecture_catalogues(
+    site_root: Path,
+    channel: str,
+    varver: str,
+    expected_public: bytes | None,
+    sign_key: Path | None,
+) -> bool:
+    """Make ``<varver>/<arch>/`` serve what ``<varver>/`` serves (pfBlockerNG/pfBlockerNG#4322).
+
+    The last 4.0 update points boxes at the per-architecture catalogues. A leaf is rebuilt only when it is
+    missing, incomplete, lacks the signing key, or differs from its parent in packages or notes, so
+    an unchanged leaf is never re-signed. Returns whether any leaf was rebuilt.
+    """
+    parent = site_root / channel / varver
+    own = _pool(parent)
+    notes = parent / update_notes.NOTES_FILENAME
+    has_notes = notes.is_file() and not notes.is_symlink()  # never publish bytes a link points at
+    rebuilt = False
+    for arch in catalogue_engine.ARCHITECTURES:
+        leaf = parent / arch
+        leaf_notes = leaf / update_notes.NOTES_FILENAME
+        if (
+            _catalogue_descriptor_complete(leaf, root=site_root)
+            and (expected_public is None or _catalogue_carries_key(leaf, expected_public))
+            and _pool(leaf).keys() == own.keys()
+            and all(_files_identical(leaf / name, path) for name, path in own.items())
+            and not leaf_notes.is_symlink()
+            and has_notes == leaf_notes.is_file()
+            and (not has_notes or _files_identical(leaf_notes, notes))
+        ):
+            continue
+        # The wipe removes every file in the leaf, a symlinked notes.json too, before the notes are copied
+        catalogue_engine.emit_catalog(leaf, sorted(own.values()), root=site_root, sign_key=sign_key)
+        if has_notes:
+            shutil.copy2(notes, leaf_notes)
+        rebuilt = True
+    return rebuilt
 
 
 def _load_compatibility_route_matrix(

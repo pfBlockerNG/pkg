@@ -44,6 +44,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 
 import repo_conf
+from catalogue_engine import ARCHITECTURES
 from pfb_pkg import (
     CANONICAL_EMITTED_IDENTITY,
     PkgError,
@@ -311,6 +312,11 @@ def collect_packages(
             if not is_package_file(fname):
                 continue
             path = os.path.join(dirpath, fname)
+            # pfBlockerNG/pfBlockerNG#4322: a per-architecture catalogue mirroring its parent's file
+            if os.path.basename(dirpath) in ARCHITECTURES and os.path.isfile(
+                os.path.join(os.path.dirname(dirpath), fname)
+            ):
+                continue
             rel = os.path.relpath(path, site)
             channel = channel_of_path(rel)
             if channel is None:

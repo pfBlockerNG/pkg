@@ -26,6 +26,7 @@ import io
 import itertools
 import json
 import re
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -2772,6 +2773,195 @@ class BasicPublishFlowTests(_TempDirTestCase):
         self.assertEqual(testing_pkg.read_bytes(), edge_pkg.read_bytes())
 
 
+class ArchitectureCatalogueTests(_TempDirTestCase):
+    """pfBlockerNG/pfBlockerNG#4322: every tagged catalogue is mirrored into <channel>/<varver>/<arch>/.
+
+    The last 4.0 update moves boxes to those catalogues, so they must serve what the arch-less one serves.
+    """
+
+    def _publish(self, tag: str) -> pr.PublishReport:
+        assets_dir = self.new_assets_dir()
+        _populate_assets_dir(assets_dir, rows=(ROW_CE,), source_tag=tag)
+        notes = self.tmp / "notes.md"
+        notes.write_text("- a change\n", encoding="utf-8")
+        return _run(pkg_repo=self.pkg_repo, assets_dir=assets_dir, rows=(ROW_CE,), tag=tag, notes_file=notes)
+
+    def _assert_mirrored(self, catalogue_dir: Path) -> None:
+        own = sorted(p.name for p in catalogue_dir.glob("*.pkg"))
+        for arch in ("amd64", "aarch64"):
+            leaf = catalogue_dir / arch
+            self.assertEqual(sorted(p.name for p in leaf.glob("*.pkg")), own, arch)
+            for name in own:
+                if name not in ("data.pkg", "packagesite.pkg"):
+                    self.assertEqual((leaf / name).read_bytes(), (catalogue_dir / name).read_bytes(), name)
+            self.assertEqual(_packagesite_rows(leaf), _packagesite_rows(catalogue_dir), arch)
+            notes = catalogue_dir / "notes.json"
+            self.assertEqual((leaf / "notes.json").is_file(), notes.is_file(), arch)
+            if notes.is_file():
+                self.assertEqual((leaf / "notes.json").read_bytes(), notes.read_bytes(), arch)
+
+    def test_publish_mirrors_the_catalogue_into_each_architecture(self) -> None:
+        report = self._publish("v4.0.0.b1")
+
+        self.assertEqual(report.touched, (("edge", "ce-2.8"),))
+        self._assert_mirrored(self.pkg_repo / "docs" / "edge" / "ce-2.8")
+
+    def test_a_new_version_replaces_the_older_one_in_each_architecture(self) -> None:
+        self._publish("v4.0.0.b1")
+        self._publish("v4.0.0.b2")
+
+        catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
+        self.assertFalse((catalogue_dir / "amd64" / "pfSense-pkg-pfBlockerNG-4.0.0.b1.pkg").exists())
+        self._assert_mirrored(catalogue_dir)
+
+    def test_a_missing_architecture_catalogue_is_restored_by_an_identical_republish(self) -> None:
+        self._publish("v4.0.0.b1")
+        catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
+        shutil.rmtree(catalogue_dir / "aarch64")
+
+        report = self._publish("v4.0.0.b1")
+
+        self.assertFalse(report.noop)
+        self._assert_mirrored(catalogue_dir)
+
+    def test_a_catalogue_outside_the_runs_destinations_is_left_alone(self) -> None:
+        # The staged live gate rejects a touched catalogue whose channel is not a destination
+        assets_dir = self.new_assets_dir()
+        _populate_assets_dir(assets_dir, channel="stable", rows=(ROW_CE,), source_tag="v3.3.10")
+        _run(
+            pkg_repo=self.pkg_repo,
+            assets_dir=assets_dir,
+            rows=(ROW_CE,),
+            channel="stable",
+            destinations='["stable","testing"]',
+            tag="v3.3.10",
+        )
+        older = [self.pkg_repo / "docs" / channel / "ce-2.8" for channel in ("stable", "testing")]
+        for catalogue_dir in older:
+            for arch in ("amd64", "aarch64"):
+                shutil.rmtree(catalogue_dir / arch)  # published before the mirror existed
+
+        report = self._publish("v4.0.0.b1")
+
+        self.assertEqual(report.touched, (("edge", "ce-2.8"),))
+        for catalogue_dir in older:
+            self.assertFalse((catalogue_dir / "amd64").exists(), catalogue_dir)
+
+    def test_rebuilding_the_catalogue_leaves_identical_architecture_catalogues_untouched(self) -> None:
+        # A re-signed leaf would defeat the publisher's signature-only filter
+        self._publish("v4.0.0.b1")
+        catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
+        leaf = _tree_snapshot(catalogue_dir / "amd64")
+        (catalogue_dir / "packagesite.pkg").write_bytes(b"damaged")
+
+        report = self._publish("v4.0.0.b1")
+
+        self.assertEqual(report.touched, (("edge", "ce-2.8"),))
+        self.assertEqual(_tree_snapshot(catalogue_dir / "amd64"), leaf)
+
+    def test_a_damaged_architecture_catalogue_is_repaired_by_an_identical_republish(self) -> None:
+        catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
+        canonical = "pfSense-pkg-pfBlockerNG-4.0.0.b1.pkg"
+        damages = {
+            "package bytes": lambda leaf: (leaf / canonical).write_bytes(b"tampered"),
+            "stale packagesite": lambda leaf: (leaf / "packagesite.pkg").write_bytes(b"stale"),
+            "missing notes": lambda leaf: (leaf / "notes.json").unlink(),
+            "different notes": lambda leaf: (leaf / "notes.json").write_bytes(b'{"bogus":1}'),
+            "extra package": lambda leaf: (leaf / "other-1.0.pkg").write_bytes(b"extra"),
+        }
+        for label, damage in damages.items():
+            with self.subTest(label):
+                self._publish("v4.0.0.b1")
+                damage(catalogue_dir / "aarch64")
+
+                report = self._publish("v4.0.0.b1")
+
+                self.assertFalse(report.noop)
+                self._assert_mirrored(catalogue_dir)
+
+    def test_an_unsigned_architecture_catalogue_is_signed_by_a_signed_republish(self) -> None:
+        self._publish("v4.0.0.b1")
+        key = tbrp._gen_key(self.tmp / "repo.key")
+        assets_dir = self.new_assets_dir()
+        _populate_assets_dir(assets_dir, rows=(ROW_CE,), source_tag="v4.0.0.b1")
+
+        notes = self.tmp / "notes.md"
+        report = _run(
+            pkg_repo=self.pkg_repo, assets_dir=assets_dir, rows=(ROW_CE,), tag="v4.0.0.b1", sign_key=key, notes_file=notes
+        )
+
+        self.assertFalse(report.noop)
+        expected = pr._expected_public_member(key)
+        for arch in ("amd64", "aarch64"):
+            leaf = self.pkg_repo / "docs" / "edge" / "ce-2.8" / arch
+            self.assertTrue(pr._catalogue_carries_key(leaf, expected), arch)
+
+    def test_a_symlinked_notes_file_in_an_architecture_catalogue_is_not_written_through(self) -> None:
+        self._publish("v4.0.0.b1")
+        leaf = self.pkg_repo / "docs" / "edge" / "ce-2.8" / "amd64"
+        outside = self.tmp / "outside.json"
+        same = (leaf / "notes.json").read_bytes()  # a link to identical bytes still is not a published file
+        outside.write_bytes(same)
+        (leaf / "notes.json").unlink()
+        (leaf / "notes.json").symlink_to(outside)
+
+        self._publish("v4.0.0.b1")
+
+        self.assertEqual(outside.read_bytes(), same)
+        self.assertFalse((leaf / "notes.json").is_symlink())
+
+    def test_a_symlinked_notes_file_in_the_catalogue_is_not_copied_into_its_architectures(self) -> None:
+        self._publish("v4.0.0.b1")
+        catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
+        outside = self.tmp / "outside.json"
+        outside.write_bytes(b"outside the site")
+        (catalogue_dir / "notes.json").unlink()
+        (catalogue_dir / "notes.json").symlink_to(outside)
+        shutil.rmtree(catalogue_dir / "amd64")
+
+        self._publish("v4.0.0.b1")
+
+        self.assertTrue(pr._catalogue_descriptor_complete(catalogue_dir / "amd64", root=self.pkg_repo / "docs"))
+        for arch in ("amd64", "aarch64"):
+            self.assertFalse((catalogue_dir / arch / "notes.json").exists(), arch)
+        self.assertTrue(self._publish("v4.0.0.b1").noop)
+
+    def test_a_package_differing_under_the_same_name_in_an_architecture_catalogue_is_replaced(self) -> None:
+        # The parent's bytes win: evicting a dependency and placing another can change bytes under one name
+        self._publish("v4.0.0.b1")
+        catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
+        leaf = catalogue_dir / "aarch64"
+        notes = (leaf / "notes.json").read_bytes()
+        tbrp.make_pkg(leaf / "py311-charset-normalizer-3.4.0.pkg", name="py311-charset-normalizer", version="3.4.0")
+        packages = sorted(path for path in leaf.glob("*.pkg") if path.name not in catalogue_engine._CATALOG_PKG_FILES)
+        catalogue_engine.emit_catalog(leaf, packages, root=self.pkg_repo / "docs")
+        (leaf / "notes.json").write_bytes(notes)
+
+        self._publish("v4.0.0.b1")
+
+        self._assert_mirrored(catalogue_dir)
+
+    def test_a_stale_destination_this_run_rebuilds_is_mirrored_too(self) -> None:
+        self._publish("v4.0.0.b2")
+        catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
+        for arch in ("amd64", "aarch64"):
+            shutil.rmtree(catalogue_dir / arch)
+        key = tbrp._gen_key(self.tmp / "repo.key")
+        assets_dir = self.new_assets_dir()
+        _populate_assets_dir(assets_dir, rows=(ROW_CE,), source_tag="v4.0.0.b1")
+
+        report = _run(pkg_repo=self.pkg_repo, assets_dir=assets_dir, rows=(ROW_CE,), tag="v4.0.0.b1", sign_key=key)
+
+        self.assertEqual(report.skipped[0][:2], ("edge", "ce-2.8"))
+        self.assertEqual(report.touched, (("edge", "ce-2.8"),))
+        self._assert_mirrored(catalogue_dir)
+
+    def test_an_identical_republish_with_mirrored_catalogues_is_a_noop(self) -> None:
+        self._publish("v4.0.0.b1")
+
+        self.assertTrue(self._publish("v4.0.0.b1").noop)
+
+
 # --------------------------------------------------------------------------- #
 # Outcomes: exact republish (no-op), new version added, retention eviction.
 # --------------------------------------------------------------------------- #
@@ -2789,10 +2979,7 @@ class OutcomeTests(_TempDirTestCase):
         )
         self.assertTrue(first.touched)
         catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
-        before = {
-            path.name: (path.read_bytes(), path.stat().st_mtime_ns)
-            for path in catalogue_dir.iterdir()
-        }
+        before = _tree_snapshot(catalogue_dir)  # the architecture catalogues inside it too
 
         second_assets_dir = self.new_assets_dir()
         _populate_assets_dir(second_assets_dir, rows=(ROW_CE,), source_tag="v4.0.0.b1")
@@ -2808,10 +2995,7 @@ class OutcomeTests(_TempDirTestCase):
             second.describe(),
             ["NOOP: every destination already matches this run's verified assets"],
         )
-        after = {
-            path.name: (path.read_bytes(), path.stat().st_mtime_ns)
-            for path in catalogue_dir.iterdir()
-        }
+        after = _tree_snapshot(catalogue_dir)  # the architecture catalogues inside it too
         self.assertEqual(after, before)
 
     def test_same_bytes_repair_stale_packagesite(self) -> None:
@@ -2878,7 +3062,7 @@ class OutcomeTests(_TempDirTestCase):
         self.assertEqual(first.touched, (("edge", "ce-2.8"),))
         site_root = self.pkg_repo / "docs"
         catalogue_dir = site_root / "edge" / "ce-2.8"
-        pristine = {path.name: path.read_bytes() for path in catalogue_dir.iterdir()}
+        pristine = {path.name: path.read_bytes() for path in catalogue_dir.iterdir() if path.is_file()}
         row = _packagesite_rows(catalogue_dir)[0]
         valid_row_json = json.dumps(row, separators=(",", ":")).encode()
         valid_packagesite_payload = valid_row_json + b"\n"
@@ -2892,6 +3076,8 @@ class OutcomeTests(_TempDirTestCase):
 
         def restore() -> None:
             for path in catalogue_dir.iterdir():
+                if path.is_dir() and not path.is_symlink():
+                    continue  # an architecture catalogue
                 if path.is_symlink() or path.name not in pristine:
                     path.unlink()
             for name, data in pristine.items():

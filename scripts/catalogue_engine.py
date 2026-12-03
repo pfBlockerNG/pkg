@@ -558,8 +558,8 @@ def catalog_name_from_version(
 # Orchestration
 # --------------------------------------------------------------------------- #
 
-# A catalog_name segment is a rm-rf'd + rebuilt path component (_write_catalog_dir
-# shutil.rmtree()s it) — same safety rule as build-repo.sh's --varver guard, tightened
+# A catalog_name segment is a wiped + rebuilt path component (_write_catalog_dir
+# deletes its contents, keeping only per-architecture sub-catalogues) — same safety rule as build-repo.sh's --varver guard, tightened
 # to lowercase-only. '/' is allowed only BETWEEN segments (a legitimate catalog_name
 # carries a channel prefix, e.g. "nightly/plus-26.03"). BOTH ends are alphanumeric so a
 # segment can never open or close with '-' or '.': every real varver does (ce-2.8,
@@ -575,6 +575,10 @@ _CATALOG_NAME_SEGMENT_RE = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
 _RESERVED_CATALOG_NAMES = frozenset(
     {"meta", "meta.conf", "data.pkg", "packagesite.pkg"}
 )
+
+
+# The per-architecture catalogues, <channel>/<varver>/<arch>/ (pfBlockerNG/pfBlockerNG#4322): pkg's ABI names.
+ARCHITECTURES = ("amd64", "aarch64")
 
 
 def _validate_catalog_name(name: str, *, single_segment: bool = False) -> None:
@@ -643,9 +647,15 @@ def _write_catalog_dir(
     # otherwise be acted on. This narrows the race to no intervening I/O; it does not
     # eliminate it (only an O_NOFOLLOW/dir_fd walk would). Issue #1972.
     _require_contained(root, dest)
-    if dest.exists():
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True)
+    # Keeps the per-architecture catalogues inside it (<channel>/<varver>/<arch>/, pfBlockerNG/pfBlockerNG#4322)
+    if dest.is_dir():
+        for entry in dest.iterdir():
+            if entry.is_symlink() or not entry.is_dir():
+                entry.unlink()
+            elif entry.name not in ARCHITECTURES:
+                shutil.rmtree(entry)
+    else:
+        dest.mkdir(parents=True)
 
     catalog_objs: list[dict] = []
     for canonical, pkg_bytes, src_mtime, manifest in staged:
@@ -695,8 +705,8 @@ def _require_contained(root: Path, dest: Path) -> Path:
     name guard structurally cannot make.
 
     A symlinked LEAF is refused outright even when it points back inside the root: the
-    catalog directory is wiped and recreated, so it has to be a real directory this
-    tool owns (``rmtree`` declines a symlink, which would surface as a raw ``OSError``).
+    catalog directory's entries are listed and deleted before the rebuild, so it has to be a
+    real directory this tool owns.
     """
     resolved_root = root.resolve()
     resolved_dest = dest.resolve()
@@ -704,7 +714,7 @@ def _require_contained(root: Path, dest: Path) -> Path:
         raise BuildRepoError(
             f"catalog destination {str(dest)!r} escapes the output root {str(root)!r} "
             f"(resolves to {str(resolved_dest)!r}) — a symlinked path component redirects "
-            f"the rmtree+rebuild outside --out"
+            f"the wipe+rebuild outside --out"
         )
     if dest.is_symlink():
         raise BuildRepoError(

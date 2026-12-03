@@ -24,6 +24,41 @@ def test_emit_catalog_writes_installable_descriptors(tmp_path: Path) -> None:
     assert b'"name":"demo"' in manifest
 
 
+def test_emit_catalog_replaces_its_own_files_and_keeps_subfolders(tmp_path: Path) -> None:
+    """A rebuild of <channel>/<varver> must not delete the per-architecture catalogues inside it."""
+    packages = tmp_path / "packages"
+    packages.mkdir()
+    old, new = packages / "demo-1.0_1.pkg", packages / "demo-1.0_2.pkg"
+    fixtures.make_pkg(old)
+    fixtures.make_pkg(new, version="1.0_2")
+    output = tmp_path / "repo"
+    engine.emit_catalog(output, [old], root=tmp_path)
+    leaf = output / "amd64"
+    engine.emit_catalog(leaf, [old], root=tmp_path)
+
+    engine.emit_catalog(output, [new], root=tmp_path)
+
+    assert not (output / old.name).exists()
+    assert (output / new.name).is_file()
+    assert (leaf / old.name).read_bytes() == old.read_bytes()
+    assert (leaf / "packagesite.pkg").is_file()
+
+
+def test_emit_catalog_unlinks_a_symlinked_entry_and_removes_a_stray_folder(tmp_path: Path) -> None:
+    source = tmp_path / "demo-1.0_1.pkg"
+    fixtures.make_pkg(source)
+    output, outside = tmp_path / "repo", tmp_path / "outside"
+    (outside / "keep").mkdir(parents=True)
+    engine.emit_catalog(output, [source], root=tmp_path)
+    (output / "linked").symlink_to(outside, target_is_directory=True)
+    (output / "stray").mkdir()
+
+    engine.emit_catalog(output, [source], root=tmp_path)
+
+    assert not (output / "linked").exists() and not (output / "stray").exists()
+    assert (outside / "keep").is_dir()
+
+
 def test_validate_catalogue_name_rejects_traversal() -> None:
     with pytest.raises(engine.BuildRepoError, match="catalog"):
         engine._validate_catalog_name("../escape")
