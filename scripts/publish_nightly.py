@@ -179,6 +179,8 @@ def _validate_handoff(handoff: object, *, source_run_id: str) -> _ValidatedHando
         ]
     except pfb_pkg.PkgError as exc:
         raise PublishNightlyError(f"handoff build_matrix is invalid: {exc}") from exc
+    if any("arch" not in row for row in build_matrix):
+        raise PublishNightlyError("handoff build_matrix rows must each name an arch")
     build_keys = [_build_key(row) for row in build_matrix]
     build_rows = dict(zip(build_keys, build_matrix))
     if len(build_rows) != len(build_matrix):
@@ -450,12 +452,13 @@ def _route_targets(
     targets: dict[str, pr._Target] = {}
     used_keys: set[_BuildKey] = set()
     for row in build_rows.values():
-        major, php_version, py_flavor, _arch = _build_key(row)
-        matches = [leg for leg in legs if leg.key[:3] == (major, php_version, py_flavor)]
+        runtime = _build_key(row)[:3]
+        major = runtime[0]
+        matches = [leg for leg in legs if leg.key[:3] == runtime]
         if not matches:
             raise PublishNightlyError(
                 f"ROUTE build row {row['variant']}/{row['pfsense_version']} "
-                f"(runtime tuple {(major, php_version, py_flavor)!r}) has no built asset"
+                f"(runtime tuple {runtime!r}) has no built asset"
             )
         varver = brp.catalog_name_from_version(row["pfsense_version"], row["variant"])
         for leg in matches:

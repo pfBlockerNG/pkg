@@ -796,7 +796,7 @@ def test_build_matrix_row_accepts_a_known_architecture(arch: str) -> None:
     assert pfb_pkg.validate_build_matrix_row({**row, "arch": arch})["arch"] == arch
 
 
-@pytest.mark.parametrize("arch", ["", "arm64", "x86:64", "*", 64])
+@pytest.mark.parametrize("arch", ["", "arm64", "x86:64", "*", 64, ["amd64"]])
 def test_build_matrix_row_rejects_an_unknown_architecture(arch: object) -> None:
     row = _record()["matrix_row"]
     with pytest.raises(pfb_pkg.PkgError):

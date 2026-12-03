@@ -7,8 +7,8 @@
 #   tagged   PFB_SRC/scripts/publish_release.py verifies + assembles a tagged
 #            Release's assets against the pinned ROUTE matrix.
 #   nightly  PFB_SRC/scripts/publish_nightly.py verifies + assembles a verified
-#            Nightly handoff's assets, fanned out to every ROUTE varver sharing
-#            each build's FreeBSD major.
+#            Nightly handoff's assets, fanned out to <varver>/<arch> for every
+#            ROUTE varver sharing each build's runtime tuple.
 # Neither publisher ever runs git itself; this script owns the ONLY git mutation
 # in the whole flow: syncing PKG_REPO to origin/main, staging exactly what the
 # publisher reports touched, committing, and pushing.
@@ -114,7 +114,7 @@
 #
 # Required environment — PUBLISH_KIND=nightly only:
 #   HANDOFF_FILE          exact Nightly handoff JSON
-#   RESULTS_DIR           downloaded nightly-result-<major>/ legs
+#   RESULTS_DIR           downloaded nightly-result-<major>-php<php>-<py>-<arch>/ legs
 #   NIGHTLY_ARTIFACT_REF  exact digest reference recorded in the commit receipt
 #
 # Required environment — PUBLISH_STAGE=promote|discard only:

@@ -216,7 +216,7 @@ def _wrap_canonical_pkg(
         "origin": "net/pfSense-pkg-pfBlockerNG",
         "version": version,
         "abi": f"FreeBSD:{major}:{row['arch']}",
-        "arch": f"freebsd:{major}:{pfb_pkg._MATRIX_ARCH_TRIPLETS[row['arch']]}",
+        "arch": f"freebsd:{major}:{pfb_pkg.ARCH_TRIPLETS[row['arch']]}",
         "prefix": "/usr/local",
         "annotations": {
             pfb_pkg.PFB_BUILD_RECORD_KEY: json.dumps(
@@ -382,12 +382,12 @@ def _build_leg_result(
             legdir,
             name=name,
             version=version,
-            abi=f"FreeBSD:{major}:*",
+            abi=f"FreeBSD:{major}:{spec.arch}",
             local_name=dep_name,
             payload=spec.dep_payload,
         )
         dep_artifacts.append(
-            {"abi": f"FreeBSD:{major}:*", "name": dep_name, "sha256": dep_digest}
+            {"abi": f"FreeBSD:{major}:{spec.arch}", "name": dep_name, "sha256": dep_digest}
         )
     return {
         "matrix_row": row,
@@ -701,7 +701,7 @@ class ArchitectureTests(_TempDirTestCase):
         for row in [*handoff["build_matrix"], *(entry["matrix_row"] for entry in handoff["builds"])]:
             row.pop("arch")
 
-        with self.assertRaises(pn.PublishNightlyError):
+        with self.assertRaisesRegex(pn.PublishNightlyError, "must each name an arch"):
             _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
         self.assertFalse((self.pkg_repo / "docs" / "nightly").exists())
 
@@ -1471,7 +1471,7 @@ class DependencyPlaceIfMissingTests(_TempDirTestCase):
             stale_dir,
             name=_CHARSET_NAME,
             version="3.4.0",
-            abi="FreeBSD:15:*",
+            abi="FreeBSD:15:amd64",
             local_name=_CHARSET_PKG,
             payload={"filler.bin": b"an-earlier-nights-build"},
         )

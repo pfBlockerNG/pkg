@@ -321,6 +321,9 @@ def collect_packages(
             channel = channel_of_path(rel)
             if channel is None:
                 continue  # unrecognized top-level dir — not a channel; browsable only
+            # The last arch-less nightly stays served but frozen once its architectures exist
+            if channel == "nightly" and any(os.path.isdir(os.path.join(dirpath, a)) for a in ARCHITECTURES):
+                continue
             man = read_manifest(path)
             name, ver, abi = (
                 man.get("name", ""),
@@ -828,7 +831,8 @@ def _row_varver(rel: str) -> str:
     """The varver dir a published package sits in, read from its site-relative path.
 
     ``release/plus-26.03/x.pkg`` -> ``plus-26.03`` (arch-less since issue #1806: one varver
-    dir per FreeBSD major). A legacy per-ABI path yields that dir name instead, which
+    dir per FreeBSD major), and ``nightly/plus-26.03/amd64/x.pkg`` -> ``plus-26.03`` too
+    (pfBlockerNG/pfBlockerNG#4322). A legacy per-ABI path yields that dir name instead, which
     matches no matrix varver — callers treat that as "no varver pin".
     """
     parts = rel.replace(os.sep, "/").split("/")
@@ -862,7 +866,8 @@ def _join_matrix(rows: list[dict], matrix: list[dict] | None) -> list[tuple[str,
 
     A pfSense minor is then listed ONCE per channel and package version, however many
     matrix entries it has: those entries enumerate build flavors (arch, FreeBSD, PHP,
-    Python), while the arch-less catalog (issue #1806) serves one file per minor. The
+    Python), while a catalog serves one file per minor (per architecture folder,
+    pfBlockerNG/pfBlockerNG#4322); a concrete-ABI file joins the wildcard matrix ABI. The
     first entry of a minor supplies the displayed flavors. The dedup is per published
     FILE, so a legacy per-ABI layout — which publishes one file per arch and pins to no
     varver — still lists each of them; only flavor duplicates of one file collapse.

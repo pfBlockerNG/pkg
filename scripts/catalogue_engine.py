@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TypeGuard
 
 from pfb_pkg import (
+    ARCH_TRIPLETS,
     CANONICAL_EMITTED_IDENTITY,
     PFB_BUILD_RECORD_KEY,
     PkgError,
@@ -69,11 +70,8 @@ class BuildRepoError(Exception):
 
 def _require_catalogue_abi(path: Path, abi: object) -> str:
     """Validate one package ABI: NO_ARCH, or one of ARCHITECTURES (pfBlockerNG/pfBlockerNG#4322)."""
-    if not _is_wildcard_abi(abi) and not (
-        isinstance(abi, str)
-        and _ABI_WILDCARD_RE.fullmatch(abi.rpartition(":")[0] + ":*")
-        and abi.rpartition(":")[2] in ARCHITECTURES
-    ):
+    base, _sep, cpu = abi.rpartition(":") if isinstance(abi, str) else ("", "", "")
+    if not _is_wildcard_abi(f"{base}:*") or cpu not in ("*", *ARCHITECTURES):
         raise BuildRepoError(
             f"{path}: package ABI {abi!r} is neither CPU-wildcarded nor one of {ARCHITECTURES}"
         )
@@ -474,7 +472,7 @@ def _pkg_matches_abi(manifest: dict, row_abi: str) -> bool:
     concrete ``"FreeBSD:15:amd64"`` abi would never match. Matching by OS+major
     is what decides which VARVER catalog(s) a pre-built/frozen/dep package
     lands in (``route_only_pkgs``/``release_pkgs``/``release_extra_pkgs``/
-    ``dep_pkgs``) — the catalog tree is arch-less, so there is no arch bucket
+    ``dep_pkgs``) — those catalogues are arch-less, so there is no arch bucket
     to route into, only a varver.
     """
     abi = manifest.get("abi", "")
@@ -581,7 +579,7 @@ _RESERVED_CATALOG_NAMES = frozenset(
 
 
 # The per-architecture catalogues, <channel>/<varver>/<arch>/ (pfBlockerNG/pfBlockerNG#4322): pkg's ABI names.
-ARCHITECTURES = ("amd64", "aarch64")
+ARCHITECTURES = tuple(ARCH_TRIPLETS)
 
 
 def _validate_catalog_name(name: str, *, single_segment: bool = False) -> None:
@@ -753,10 +751,10 @@ def emit_catalog(
 ) -> int:
     """Read each .pkg's manifest, dedup by (name, version), collision-check, emit at dest.
 
-    Every package carries one FreeBSD major's ABI, either NO_ARCH (wildcard,
-    issue #1806) or one of ``ARCHITECTURES``; a catalogue holds at most one
-    concrete CPU, because pkg refuses a whole catalogue holding a package for
-    another one (``<channel>/<varver>/<arch>/``, pfBlockerNG/pfBlockerNG#4322).
+    Every package carries the same ABI: NO_ARCH (wildcard, issue #1806), or one of
+    ``ARCHITECTURES`` inside that architecture's own folder
+    (``<channel>/<varver>/<arch>/``, pfBlockerNG/pfBlockerNG#4322), because pkg
+    refuses a whole catalogue holding a package for another CPU.
 
     ``root`` is the output root ``dest`` must stay inside. Checked here to fail before
     reading every input package, and again in ``_write_catalog_dir`` immediately before
@@ -775,11 +773,11 @@ def emit_catalog(
     abis = {
         _require_catalogue_abi(path, manifest.get("abi")) for path, manifest in entries
     }
-    # pkg refuses a whole catalogue holding another CPU's package; NO_ARCH ones install anywhere
-    concrete = {abi for abi in abis if not _is_wildcard_abi(abi)}
-    if len({abi.rpartition(":")[0] for abi in abis}) != 1 or len(concrete) > 1:
+    if len(abis) != 1:
         raise BuildRepoError(f"mixed ABIs in one catalogue: {sorted(abis)}")
-    if concrete and concrete.pop().rpartition(":")[2] != dest.name:
+    # pkg refuses a whole catalogue holding another CPU's package
+    cpu = next(iter(abis)).rpartition(":")[2]
+    if cpu != "*" and cpu != dest.name:
         raise BuildRepoError(f"{dest}: a concrete ABI belongs only in its own architecture folder")
     items: dict[tuple[str, str], tuple[Path, dict]] = {}
     for path, manifest in entries:

@@ -585,6 +585,37 @@ def test_collect_packages_walks_and_excludes_metadata(tmp_path: Path) -> None:
     assert {p["py"] for p in pkgs} == {"3.11"}
 
 
+def test_collect_packages_skips_the_frozen_archless_nightly_beside_its_architectures(tmp_path: Path) -> None:
+    """pfBlockerNG/pfBlockerNG#4322: nightly/<varver>/ keeps its last arch-less build for good;
+    once nightly/<varver>/<arch>/ exists, that frozen build is no longer a listed nightly."""
+    site = tmp_path / "site"
+    layout = {
+        f"nightly/ce-2.8/{_CANON}-1.pkg": "FreeBSD:15:*",
+        f"nightly/ce-2.8/amd64/{_CANON}-2.pkg": "FreeBSD:15:amd64",
+        f"nightly/ce-2.8/aarch64/{_CANON}-2.pkg": "FreeBSD:15:aarch64",
+        f"nightly/ce-2.9/{_CANON}-1.pkg": "FreeBSD:16:*",
+        f"stable/ce-2.8/{_CANON}-0.pkg": "FreeBSD:15:*",
+        f"stable/ce-2.8/amd64/{_CANON}-0.pkg": "FreeBSD:15:*",
+    }
+    for rel in layout:
+        _touch(site / rel)
+
+    def fake_read(path: str) -> dict[str, Any]:
+        rel = os.path.relpath(path, site)
+        return {"name": _CANON, "version": rel.rsplit("-", 1)[1][:-4], "abi": layout[rel]}
+
+    pkgs = gl.collect_packages(str(site), read_manifest=fake_read)
+
+    assert sorted(p["rel"] for p in pkgs) == sorted(
+        [
+            f"nightly/ce-2.8/amd64/{_CANON}-2.pkg",
+            f"nightly/ce-2.8/aarch64/{_CANON}-2.pkg",
+            f"nightly/ce-2.9/{_CANON}-1.pkg",
+            f"stable/ce-2.8/{_CANON}-0.pkg",
+        ]
+    )
+
+
 def test_collect_packages_excludes_dependency_packages(tmp_path: Path) -> None:
     """A dependency package we publish is never treated as a pfBlockerNG build (issue #1863).
 

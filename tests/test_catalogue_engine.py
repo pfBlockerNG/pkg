@@ -59,20 +59,19 @@ def test_emit_catalog_unlinks_a_symlinked_entry_and_removes_a_stray_folder(tmp_p
     assert (outside / "keep").is_dir()
 
 
-def test_emit_catalog_serves_one_architecture_with_wildcard_dependencies(tmp_path: Path) -> None:
-    """A per-architecture catalogue (<channel>/<varver>/<arch>/) holds that CPU's packages plus NO_ARCH ones."""
-    compiled, noarch = tmp_path / "demo-1.0_1.pkg", tmp_path / "dep-2.0.pkg"
+def test_emit_catalog_serves_one_architecture_in_its_folder(tmp_path: Path) -> None:
+    """A per-architecture catalogue (<channel>/<varver>/<arch>/) holds that CPU's packages (pfBlockerNG/pfBlockerNG#4322)."""
+    compiled = tmp_path / "demo-1.0_1.pkg"
     fixtures.make_pkg(compiled, abi="FreeBSD:15:aarch64")
-    fixtures.make_pkg(noarch, name="dep", version="2.0")
 
-    assert engine.emit_catalog(tmp_path / "repo" / "aarch64", [compiled, noarch], root=tmp_path) == 2
+    assert engine.emit_catalog(tmp_path / "repo" / "aarch64", [compiled], root=tmp_path) == 1
 
 
 @pytest.mark.parametrize(
     "abis",
-    [("FreeBSD:15:amd64", "FreeBSD:15:aarch64"), ("FreeBSD:15:amd64", "FreeBSD:16:*"), ("FreeBSD:15:*", "FreeBSD:16:*")],
+    [("FreeBSD:15:amd64", "FreeBSD:15:*"), ("FreeBSD:15:amd64", "FreeBSD:16:amd64"), ("FreeBSD:15:*", "FreeBSD:16:*")],
 )
-def test_emit_catalog_rejects_two_architectures_or_majors(tmp_path: Path, abis: tuple[str, str]) -> None:
+def test_emit_catalog_rejects_mixed_abis(tmp_path: Path, abis: tuple[str, str]) -> None:
     paths = [tmp_path / "demo-1.0_1.pkg", tmp_path / "dep-2.0.pkg"]
     fixtures.make_pkg(paths[0], abi=abis[0])
     fixtures.make_pkg(paths[1], name="dep", version="2.0", abi=abis[1])
