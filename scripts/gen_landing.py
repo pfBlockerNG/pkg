@@ -81,10 +81,10 @@ PKG_SITE_URL = "https://pkg.pfblockerng.com"
 # from the human listing and the package table.
 CATALOG_META = ("packagesite.pkg", "data.pkg")
 
-# Placeholder catalog-path passed to catalogue_engine.py --print-conf for the
+# Placeholder catalog-path passed to repo_conf.render() for the
 # manual-conf snippet on the landing page. The rc.d hook resolves the box's real
-# varver at boot (arch-less; issue #1806 NO_ARCH); a hand-written conf must
-# substitute a concrete value (e.g. ce-2.8).
+# varver at boot (plus, on Nightly, its architecture: pfBlockerNG/pfBlockerNG#4322);
+# a hand-written conf must substitute concrete values (e.g. ce-2.8, ce-2.8/amd64).
 _CONF_PLACEHOLDER_PATH = "<varver>"
 
 
@@ -676,11 +676,18 @@ def _manual_conf_details(conf_fn: Callable[[str], str], channel: str) -> str:
     each owns its own repo/conf (``pfblockerng-<channel>``), unlike the legacy shared
     release repo.
     """
+    arch_note = (
+        ", and <code>&lt;arch&gt;</code> with its <code>uname -p</code> ("
+        + " or ".join(f"<code>{a}</code>" for a in ARCHITECTURES)
+        + ")"
+        if channel == "nightly"
+        else ""
+    )
     return (
         "<details><summary>Manual conf (advanced)</summary>"
         '<p class="blurb">The bootstrap auto-detects this; in a hand-written conf, replace '
         "<code>&lt;varver&gt;</code> (the edition-version: <code>ce-2.8</code>, <code>plus-26.03</code>, &hellip;) "
-        "with your box's value.</p>"
+        f"with your box's value{arch_note}.</p>"
         f"{_copyable(_esc(conf_fn(channel)))}</details>"
     )
 
@@ -1666,7 +1673,8 @@ def sync_site(
 
 def _render_conf(base: str, channel: str) -> str:
     """Render the manual-conf snippet from pkg-local configuration code."""
-    url = f"{base.rstrip('/')}/{channel}/{_CONF_PLACEHOLDER_PATH}"
+    leaf = f"{_CONF_PLACEHOLDER_PATH}/<arch>" if channel == "nightly" else _CONF_PLACEHOLDER_PATH
+    url = f"{base.rstrip('/')}/{channel}/{leaf}"
     return repo_conf.render(url, channel).rstrip("\n")
 
 

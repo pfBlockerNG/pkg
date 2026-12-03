@@ -1,6 +1,7 @@
 """notes.json for one published catalogue (pfBlockerNG/pfBlockerNG#3816).
 
-``docs/<channel>/<varver>/notes.json`` sits next to ``packagesite.pkg`` and tells a
+``docs/<channel>/<varver>/notes.json`` (``docs/nightly/<varver>/<arch>/`` on Nightly)
+sits next to ``packagesite.pkg`` and tells a
 pfSense box what the newest package in that catalogue changed: the Release's bullet
 list for tagged builds, the commit subjects since the previous Nightly for Nightly.
 The box shows it in its update notice and falls back to a one-line notice when the

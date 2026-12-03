@@ -1,0 +1,60 @@
+"""The boot hook pkg serves (scripts/pfblockerng_repo_generate.sh) at reboot: no
+PFB_BASE_URL, so it re-derives each existing conf from the conf's own url."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+_SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+sys.path.insert(0, str(_SCRIPTS))
+import repo_conf  # noqa: E402
+
+_CHANNELS = ("stable", "testing", "edge", "nightly")
+
+
+def _boot(tmp_path: Path, channel: str, url: str, machine: str = "amd64") -> Path:
+    """Seed a CE 2.8.1 box whose `channel` conf points at `url`, run the hook as at boot."""
+    (tmp_path / "version").write_text("2.8.1\n")
+    (tmp_path / "product_label").write_text("pfSense\n")
+    conf = tmp_path / f"{channel}.conf"
+    conf.write_text(repo_conf.render(url, channel))
+    env = {k: v for k, v in os.environ.items() if k != "PFB_BASE_URL"}
+    env.update(
+        {f"PFB_{ch.upper()}_CONF": str(tmp_path / f"{ch}.conf") for ch in _CHANNELS},
+        PFB_FINGERPRINT_DIR=str(tmp_path / "fingerprints"),
+        PFB_PRODUCT_LABEL=str(tmp_path / "product_label"),
+        PFB_VERSION_FILE=str(tmp_path / "version"),
+        PFB_MACHINE=machine,
+    )
+    subprocess.run(
+        ["sh", str(_SCRIPTS / "pfblockerng_repo_generate.sh"), "onestart"],
+        env=env, stdin=subprocess.DEVNULL, capture_output=True, check=True,
+    )
+    return conf
+
+
+@pytest.mark.parametrize("channel", _CHANNELS)
+@pytest.mark.parametrize("base", ["http://pkg.pfblockerng.com", "https://fork.example"])
+def test_hook_conf_is_byte_identical_to_repo_conf(tmp_path: Path, channel: str, base: str) -> None:
+    """The landing page's snippet (repo_conf.render) is the conf the hook writes."""
+    leaf = "ce-2.8/amd64" if channel == "nightly" else "ce-2.8"
+    conf = _boot(tmp_path, channel, f"{base}/{channel}/ce-2.7")
+    assert conf.read_text() == repo_conf.render(f"{base}/{channel}/{leaf}", channel)
+
+
+@pytest.mark.parametrize("machine", ["amd64", "aarch64"])
+def test_nightly_os_upgrade_keeps_base_and_arch(tmp_path: Path, machine: str) -> None:
+    """pfBlockerNG/pfBlockerNG#4322: the arch leaf is stripped to recover the base."""
+    conf = _boot(tmp_path, "nightly", f"https://fork.example/nightly/ce-2.7/{machine}", machine)
+    assert f'url: "https://fork.example/nightly/ce-2.8/{machine}",' in conf.read_text()
+
+
+def test_nightly_on_an_unknown_arch_is_left_unchanged(tmp_path: Path) -> None:
+    url = "https://fork.example/nightly/ce-2.7/amd64"
+    conf = _boot(tmp_path, "nightly", url, machine="i386")
+    assert conf.read_text() == repo_conf.render(url, "nightly")
