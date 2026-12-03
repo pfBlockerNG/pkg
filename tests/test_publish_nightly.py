@@ -1540,6 +1540,16 @@ class DependencyPlaceIfMissingTests(_TempDirTestCase):
 
 
 class HandoffIntegrityTests(_TempDirTestCase):
+    def test_source_date_epoch_requires_an_exact_non_negative_integer(self) -> None:
+        for bad_epoch in (True, 1787797418.0, "1787797418", -1):
+            with self.subTest(bad_epoch=bad_epoch):
+                handoff, results_dir, _snapshot_ = self.base_handoff()
+                handoff = _mutate(handoff)
+                handoff["source_date_epoch"] = bad_epoch
+
+                with self.assertRaisesRegex(pn.PublishNightlyError, "source_date_epoch must be a non-negative integer"):
+                    _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
+
     def test_intake_kind_is_nightly(self) -> None:
         intake = pc.parse_intake(_REPO, "", "", '["nightly"]', _RUN_ID)
         self.assertEqual(intake.kind, "nightly")

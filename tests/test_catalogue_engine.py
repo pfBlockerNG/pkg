@@ -80,6 +80,14 @@ def test_emit_catalog_rejects_mixed_abis(tmp_path: Path, abis: tuple[str, str]) 
         engine.emit_catalog(tmp_path / "repo" / "amd64", paths, root=tmp_path)
 
 
+def test_emit_catalog_rejects_a_cpu_outside_the_architectures(tmp_path: Path) -> None:
+    source = tmp_path / "demo-1.0_1.pkg"
+    fixtures.make_pkg(source, abi="FreeBSD:15:sparc64")
+
+    with pytest.raises(engine.BuildRepoError, match="neither CPU-wildcarded"):
+        engine.emit_catalog(tmp_path / "repo" / "sparc64", [source], root=tmp_path)
+
+
 @pytest.mark.parametrize("dest", ["repo", "repo/aarch64", "repo/sparc64"])
 def test_emit_catalog_takes_a_concrete_abi_only_in_its_own_architecture_folder(tmp_path: Path, dest: str) -> None:
     source = tmp_path / "demo-1.0_1.pkg"

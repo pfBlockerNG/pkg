@@ -52,8 +52,8 @@ esac
 
 # gen_landing.py's own --matrix transform (shared with publish-pkg-repo.sh's
 # publisher intake): freebsd_major alone feeds the CPU-wildcarded ABI string.
-# The retired `arch` matrix field is never interpolated — every published .pkg is
-# NO_ARCH, so the honest ABI is the wildcard the packages themselves carry.
+# ROUTE rows carry no `arch`: the wildcard matches a NO_ARCH package and, through
+# gen_landing's wildcard join, a per-architecture one (pfBlockerNG/pfBlockerNG#4322).
 # ROUTE_MATRIX is constant across retries, so this runs once, up front.
 matrix_file=$(mktemp)
 trap 'rm -f "$matrix_file"' EXIT
