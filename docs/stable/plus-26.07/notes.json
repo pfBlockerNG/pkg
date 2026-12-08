@@ -1,1 +1,1 @@
-{"items":["The AntiSocial Engineer DNSBL feed (AntiSocial_UK_BD, group Malicious2) is now marked discontinue..."],"link":{"kind":"release","tag":"v3.3.15"},"schema":1,"total":1,"version":"3.3.15"}
+{"items":["Adds support for unified pfSense 26.10, including upgrades from CE and Plus. Update pfBlockerNG o...","Fixes an unintended DNSBL disable when a saved virtual IP selection is set to None (#4293)."],"link":{"kind":"release","tag":"v3.3.16"},"schema":1,"total":2,"version":"3.3.16"}
