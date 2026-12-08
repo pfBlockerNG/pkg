@@ -1026,15 +1026,20 @@ def _row_html(r: dict, *, with_channel: bool) -> str:
 
 def _packages_html(pkgs: list[dict], matrix: list[dict] | None) -> str:
     """Published packages by Stable/Testing/Edge/Nightly, then pfSense edition."""
-    sections = [(k, rows) for k, rows in build_edition_sections(pkgs, matrix) if rows]
-    if not sections:
+    current_by_edition = {k: rows for k, rows in build_edition_sections(pkgs, matrix) if rows}
+    if not current_by_edition:
         return '<p class="empty">No packages published yet.</p>'
     older_releases_by_edition = _older_releases_by_edition(pkgs, matrix)
     older_nightlies_by_edition = _older_nightlies_by_edition(pkgs, matrix)
+    # an edition serving only older builds keeps its heading (pfBlockerNG/pfBlockerNG#4503)
+    editions = _order_edition_keys(
+        {**current_by_edition, **older_releases_by_edition, **older_nightlies_by_edition}
+    )
     out: list[str] = []
     for channel in CH_ORDER:
         channel_body: list[str] = []
-        for edition, rows in sections:
+        for edition in editions:
+            rows = current_by_edition.get(edition, [])
             current = [row for row in rows if row["channel"] == channel]
             older_rows = (
                 older_nightlies_by_edition.get(edition, [])
