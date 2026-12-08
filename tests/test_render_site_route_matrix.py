@@ -1,10 +1,10 @@
-"""A site-only render keeps the editions the last publish rendered (pfBlockerNG/pfBlockerNG#4503).
+"""A site-only render keeps every served edition (pfBlockerNG/pfBlockerNG#4503).
 
 End to end, with the real gen_landing.py and the real scripts/render-pkg-site.sh: a publish
 renders the site with its handoff's route matrix (publish-pkg-repo.sh's
 render_site_into_commit: gen_landing.py, then ``git add -A -- docs``), and a later site-only
-render (render-site.yml) passes the hand-kept compatibility matrix as ROUTE_MATRIX. Neither
-matrix's editions may drop off the landing page.
+render (render-site.yml) passes the hand-kept compatibility matrix as ROUTE_MATRIX. The
+editions come from the served catalogue folders, so neither render may drop one.
 """
 
 from __future__ import annotations
@@ -113,5 +113,5 @@ def test_site_only_render_keeps_the_editions_of_the_last_publish(tmp_path: Path)
     assert result.returncode == 0, result.stdout + result.stderr
 
     landing = _git(repo, "show", "origin/main:docs/index.html")
-    assert "<h4>pfSense</h4>" in landing  # from the publish's matrix
-    assert "<h4>pfSense CE</h4>" in landing  # from the compatibility matrix
+    assert "<h4>pfSense</h4>" in landing  # served from pfsense-26.10, absent from the compatibility matrix
+    assert "<h4>pfSense CE</h4>" in landing
