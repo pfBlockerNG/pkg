@@ -1,0 +1,1 @@
+{"items":["Fixes a fatal error on pfSense 26.10 when feeds are updated or a feed URL is saved: pfSense 26.10..."],"link":{"kind":"release","tag":"v4.0.0.b8"},"schema":1,"total":1,"version":"4.0.0.b8"}
