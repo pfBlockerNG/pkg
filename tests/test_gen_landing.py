@@ -338,7 +338,14 @@ _MTIME_DATE = "2026-08-14 23:26 UTC"
 _RECORD_TIME = '<time datetime="2026-08-14T19:32:00Z">2026-08-14 19:32 UTC</time>'
 
 
-def _write_pkg(path: Path, *, annotations: dict[str, str], name: str = _CANON, version: str = "3.3.2") -> None:
+def _write_pkg(
+    path: Path,
+    *,
+    annotations: dict[str, str],
+    name: str = _CANON,
+    version: str = "3.3.2",
+    abi: str = "FreeBSD:15:*",
+) -> None:
     """Write a libpkg-shaped .pkg whose +COMPACT_MANIFEST carries *annotations*."""
     manifest: dict[str, Any] = {
         "name": name,
@@ -347,7 +354,7 @@ def _write_pkg(path: Path, *, annotations: dict[str, str], name: str = _CANON, v
         "comment": "demo",
         "maintainer": "dev@example.com",
         "www": "https://example.com",
-        "abi": "FreeBSD:15:*",
+        "abi": abi,
         "arch": "freebsd:15:x86:64",
         "prefix": "/usr/local",
         "flatsize": 1,
@@ -3188,6 +3195,12 @@ def _shell_catalogue_dirs(path: Path) -> tuple[str, ...]:
 def test_catalogue_ownership_prefixes_match_every_renderer_and_publisher() -> None:
     assert _shell_catalogue_dirs(_SCRIPTS_DIR / "render-pkg-site.sh") == gl.CATALOGUE_DIRS
     assert _shell_catalogue_dirs(_SCRIPTS_DIR / "publish-pkg-repo.sh") == gl.CATALOGUE_DIRS
+
+
+def test_route_matrix_site_file_matches_the_site_renderer() -> None:
+    """render-pkg-site.sh reads back the matrix file gen_landing.py writes (pfBlockerNG/pfBlockerNG#4503)."""
+    text = (_SCRIPTS_DIR / "render-pkg-site.sh").read_text(encoding="utf-8")
+    assert f'ROUTE_MATRIX_SITE_FILE="{gl.ROUTE_MATRIX_SITE_FILE}"' in text
 
 # ── write_site / main(): the pkg-site renderer CLI (issue #2450) ──────────────
 
