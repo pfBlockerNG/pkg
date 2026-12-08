@@ -338,7 +338,14 @@ _MTIME_DATE = "2026-08-14 23:26 UTC"
 _RECORD_TIME = '<time datetime="2026-08-14T19:32:00Z">2026-08-14 19:32 UTC</time>'
 
 
-def _write_pkg(path: Path, *, annotations: dict[str, str], name: str = _CANON, version: str = "3.3.2") -> None:
+def _write_pkg(
+    path: Path,
+    *,
+    annotations: dict[str, str],
+    name: str = _CANON,
+    version: str = "3.3.2",
+    abi: str = "FreeBSD:15:*",
+) -> None:
     """Write a libpkg-shaped .pkg whose +COMPACT_MANIFEST carries *annotations*."""
     manifest: dict[str, Any] = {
         "name": name,
@@ -347,7 +354,7 @@ def _write_pkg(path: Path, *, annotations: dict[str, str], name: str = _CANON, v
         "comment": "demo",
         "maintainer": "dev@example.com",
         "www": "https://example.com",
-        "abi": "FreeBSD:15:*",
+        "abi": abi,
         "arch": "freebsd:15:x86:64",
         "prefix": "/usr/local",
         "flatsize": 1,
