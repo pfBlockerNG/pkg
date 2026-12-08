@@ -1,1 +1,1 @@
-{"items":["Adds support for unified pfSense 26.10, including upgrades from CE and Plus. Update pfBlockerNG o...","Fixes an unintended DNSBL disable when a saved virtual IP selection is set to None (#4293)."],"link":{"kind":"release","tag":"v3.3.16"},"schema":1,"total":2,"version":"3.3.16"}
+{"items":["Fixes a fatal error on pfSense 26.10 when feeds are updated or a feed URL is saved: pfSense 26.10..."],"link":{"kind":"release","tag":"v3.3.17"},"schema":1,"total":1,"version":"3.3.17"}
