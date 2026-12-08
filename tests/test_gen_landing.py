@@ -3736,3 +3736,15 @@ def test_catalogue_browse_page_lists_unified_pfsense_dirs_first(tmp_path: Path) 
 
     shown = re.findall(r'href="\./([^"]+)/"', out)
     assert shown == ["pfsense-26.10", "pfsense-27.03", "ce-2.8", "ce-2.9", "plus-25.11", "plus-26.07"]
+
+
+def test_catalogue_browse_page_keeps_files_alphabetical(tmp_path: Path) -> None:
+    """Only release-line directories move to the front; a file named pfsense-* keeps its
+    alphabetical place among the files."""
+    docs = tmp_path / "docs"
+    _touch(docs / "edge" / "notes.txt")
+    _touch(docs / "edge" / "pfsense-readme.txt")
+
+    out = gl._render_catalogue_browse_page(str(docs), "edge")
+
+    assert out.index("notes.txt") < out.index("pfsense-readme.txt")
