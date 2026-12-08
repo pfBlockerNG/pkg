@@ -23,8 +23,7 @@
 #   SOURCE_RUN_ID    provenance trailer on the render commit
 #   ROUTE_MATRIX     the pinned ROUTE matrix, compact JSON array text (same shape
 #                    the publisher receives) — transformed into gen_landing.py's
-#                    --matrix input below, under the rows of the matrix the last
-#                    render persisted in docs/
+#                    --matrix input below
 # Optional:
 #   MAX_PUSH_ATTEMPTS  bounded retry count (default 5)
 
@@ -56,17 +55,11 @@ esac
 # ROUTE rows carry no `arch`: the wildcard matches a NO_ARCH package and, through
 # gen_landing's wildcard join, a per-architecture one (pfBlockerNG/pfBlockerNG#4322).
 # ROUTE_MATRIX is constant across retries, so this runs once, up front.
-route_file=$(mktemp)
 matrix_file=$(mktemp)
-trap 'rm -f "$route_file" "$matrix_file"' EXIT
+trap 'rm -f "$matrix_file"' EXIT
 printf '%s' "$ROUTE_MATRIX" | jq -c \
     '[.[] | {abi: "FreeBSD:\(.freebsd_major):*", pfsense_version, variant, php_version, py_flavor, role}]' \
-    >"$route_file"
-
-# The matrix the last render used (gen_landing.py's ROUTE_MATRIX_SITE_FILE) — a
-# publish writes its handoff's matrix there. Its rows win; ROUTE_MATRIX adds only
-# the editions it lacks, so a site-only render drops none (pfBlockerNG/pfBlockerNG#4503).
-ROUTE_MATRIX_SITE_FILE="route-matrix.json"
+    >"$matrix_file"
 
 attempt=1
 while [ "$attempt" -le "$MAX_PUSH_ATTEMPTS" ]; do
@@ -78,20 +71,11 @@ while [ "$attempt" -le "$MAX_PUSH_ATTEMPTS" ]; do
     # stays untracked (matches publish-pkg-repo.sh, issue #2407).
     git -C "$PKG_REPO" clean -fd -- docs
 
-    # Re-read per attempt: a racing publish may have rewritten it.
-    if [ -f "${PKG_REPO}/docs/${ROUTE_MATRIX_SITE_FILE}" ]; then
-        jq -c --slurpfile last "${PKG_REPO}/docs/${ROUTE_MATRIX_SITE_FILE}" \
-            '$last[0] + [.[] | . as $r | select(any($last[0][]; .pfsense_version == $r.pfsense_version and .variant == $r.variant) | not)]' \
-            "$route_file" >"$matrix_file"
-    else
-        cp "$route_file" "$matrix_file"
-    fi
-
     # A non-zero exit here is fatal to the WHOLE run, on the spot: no git add, no
     # commit, no push follows (same containment idiom as publish-pkg-repo.sh's
     # own publisher call).
     render_out=$(mktemp)
-    trap 'rm -f "$render_out" "$route_file" "$matrix_file"' EXIT
+    trap 'rm -f "$render_out" "$matrix_file"' EXIT
     render_rc=0
     python3 "${PFB_SRC}/scripts/gen_landing.py" \
         "${PKG_REPO}/docs" "$BASE_URL" \
@@ -103,7 +87,7 @@ while [ "$attempt" -le "$MAX_PUSH_ATTEMPTS" ]; do
         exit 1
     fi
     cat "$render_out"
-    trap 'rm -f "$route_file" "$matrix_file"' EXIT
+    trap 'rm -f "$matrix_file"' EXIT
     rm -f "$render_out"
 
     # No `git add -A` without the guard below to back it: gen_landing.py's own

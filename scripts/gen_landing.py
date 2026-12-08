@@ -68,10 +68,6 @@ STAGING_TOP_DIR = "staging"
 # the first publish with this script, never logic this script performs). Derived
 # from CH_ORDER + STAGING_TOP_DIR so the two never drift apart.
 CATALOGUE_DIRS: tuple[str, ...] = (*CH_ORDER, STAGING_TOP_DIR)
-# The --matrix rows the site was last rendered with, kept beside the site so a site-only
-# render (render-pkg-site.sh) keeps the editions the last publish showed
-# (pfBlockerNG/pfBlockerNG#4503). Must equal render-pkg-site.sh's ROUTE_MATRIX_SITE_FILE.
-ROUTE_MATRIX_SITE_FILE = "route-matrix.json"
 # Embed markers in a site-tree .sh file that delimit the hook placeholder body.
 _HOOK_EMBED_BEGIN = "# PFB_EMBED_HOOK_BEGIN"
 _HOOK_EMBED_END = "# PFB_EMBED_HOOK_END"
@@ -258,8 +254,8 @@ def commit_cell(sha: str) -> str:
 
 # pfSense edition display order + labels (the matrix `variant` field: pfSense / CE / Plus).
 # The unified pfSense line is always newer than the split CE/Plus ones, so it leads
-# (pfBlockerNG/pfBlockerNG#4502). A build whose ABI the matrix doesn't cover lands in a
-# trailing "Other" section.
+# (pfBlockerNG/pfBlockerNG#4502). A build outside any <variant>-<version> folder whose ABI
+# the matrix doesn't cover lands in a trailing "Other" section.
 EDITION_ORDER: list[str] = ["pfSense", "CE", "Plus"]
 EDITION_LABELS: dict[str, str] = {
     "CE": "pfSense CE",
@@ -819,12 +815,15 @@ def matrix_index(matrix: list[dict] | None) -> dict[str, list[dict]]:
 
 
 def _edition_key(variant: str) -> str:
-    """Normalise the matrix `variant` to an edition key (CE / Plus / passthrough)."""
+    """Normalise a matrix `variant` or catalogue folder prefix to an edition key
+    (pfSense / CE / Plus / passthrough)."""
     low = (variant or "").strip().lower()
     if low == "ce":
         return "CE"
     if low == "plus":
         return "Plus"
+    if low == "pfsense":
+        return "pfSense"
     return variant.strip() or "Other"
 
 
@@ -859,8 +858,17 @@ def _row_varver(rel: str) -> str:
 def _join_matrix(rows: list[dict], matrix: list[dict] | None) -> list[tuple[str, dict]]:
     """Enrich each row with the pfSense version + PHP/Python from the matrix join.
 
-    Returns ``(edition_key, row)`` pairs. An ABI shared by two pfSense versions yields
-    one row per match (the same .pkg installs on each); an ABI with no matrix entry
+    Returns ``(edition_key, row)`` pairs. A row served from a ``<variant>-<version>``
+    catalogue folder takes its edition and pfSense version from that folder, never from
+    the matrix: the landing page lists every served version whatever matrix the render
+    was handed, and an ABI shared across editions (pfSense 26.10 and Plus 26.07 on
+    FreeBSD:16:*) cannot tell them apart (pfBlockerNG/pfBlockerNG#4503). The matrix entry
+    for that folder, when there is one, supplies the pfSense version and PHP/Python;
+    otherwise the manifest-derived php/py stay. The catalog is published per folder, so
+    each folder's copy of a shared-ABI .pkg is its own row, never cross-joined (issue #1863).
+
+    The ABI join serves only a path naming no such folder (a legacy per-ABI dir): an ABI
+    shared by two pfSense versions yields one row per match (the same .pkg installs on each); an ABI with no matrix entry
     yields a single ("Other") row with a blank pfSense version + manifest-derived
     php/py, so nothing published is ever hidden. Input order is preserved.
 
@@ -872,20 +880,11 @@ def _join_matrix(rows: list[dict], matrix: list[dict] | None) -> list[tuple[str,
     matrix entry (``_abi_matches``), joining EVERY row of that major instead of
     dropping to "Other". Both paths yield the same rows.
 
-    An ABI match alone over-joins when two pfSense versions share it: the catalog is
-    published per varver, so each varver dir holds its OWN copy of the .pkg, and
-    broadcasting every copy to every matching entry cross-products them (issue #1863 —
-    a 26.03 row linking the plus-26.07 file and vice versa). When the row's path names a
-    varver that some matched entry is published under, that entry wins; a path naming no
-    known varver (a legacy per-ABI dir) keeps the broadcast, so nothing is ever hidden.
-
-    A pfSense minor is then listed ONCE per channel and package version, however many
-    matrix entries it has: those entries enumerate build flavors (arch, FreeBSD, PHP,
-    Python), while a catalog serves one file per minor (per architecture folder,
-    pfBlockerNG/pfBlockerNG#4322); a concrete-ABI file joins the wildcard matrix ABI. The
-    first entry of a minor supplies the displayed flavors. The dedup is per published
-    FILE, so a legacy per-ABI layout — which publishes one file per arch and pins to no
-    varver — still lists each of them; only flavor duplicates of one file collapse.
+    A pfSense minor is listed ONCE per channel and package version, however many matrix
+    entries it has: those entries enumerate build flavors (arch, FreeBSD, PHP, Python).
+    The first entry of a minor supplies the displayed flavors. The dedup is per published
+    FILE, so a legacy per-ABI layout — which publishes one file per arch — still lists
+    each of them; only flavor duplicates of one file collapse.
     """
     idx = matrix_index(matrix)
     out: list[tuple[str, dict]] = []
@@ -899,12 +898,24 @@ def _join_matrix(rows: list[dict], matrix: list[dict] | None) -> list[tuple[str,
                 e for e in (matrix or []) if _abi_matches(e.get("abi", ""), r["abi"])
             ]
         vv = _row_varver(r["rel"])
-        pinned = [
-            e
-            for e in entries
-            if _matrix_varver(e.get("pfsense_version", ""), e.get("variant", "")) == vv
-        ]
-        entries = pinned or entries
+        variant, _, folder_version = vv.partition("-")
+        if folder_version:
+            row = dict(r)
+            row["pfsense_version"] = folder_version
+            entry = next(
+                (
+                    e
+                    for e in matrix or []
+                    if _matrix_varver(e.get("pfsense_version", ""), e.get("variant", "")) == vv
+                ),
+                None,
+            )
+            if entry:
+                row["pfsense_version"] = entry.get("pfsense_version", "")
+                row["php"] = entry.get("php_version") or entry.get("php") or r.get("php", "")
+                row["py"] = _dotted_ver(entry.get("py_flavor", "")) or r.get("py", "")
+            out.append((_edition_key(variant), row))
+            continue
         if entries:
             for e in entries:
                 ekey = _edition_key(e.get("variant", ""))
@@ -959,8 +970,8 @@ def build_edition_sections(
     """Group the current installables into per-edition row lists, display-ordered.
 
     Each row is the newest version per (channel, ABI) (build_table), enriched with the
-    pfSense version + PHP/Python from the matrix join. A build whose ABI has no matrix
-    entry falls into a trailing "Other" section using its manifest-derived php/py, so
+    pfSense version + PHP/Python from the matrix join. A build in no ``<variant>-<version>``
+    catalogue folder whose ABI has no matrix entry falls into a trailing "Other" section using its manifest-derived php/py, so
     nothing published is ever hidden. Editions sort pfSense, CE, then Plus, then the rest; rows
     within each follow the shared table order (``sort_table_rows``).
     """
@@ -1015,15 +1026,20 @@ def _row_html(r: dict, *, with_channel: bool) -> str:
 
 def _packages_html(pkgs: list[dict], matrix: list[dict] | None) -> str:
     """Published packages by Stable/Testing/Edge/Nightly, then pfSense edition."""
-    sections = [(k, rows) for k, rows in build_edition_sections(pkgs, matrix) if rows]
-    if not sections:
+    current_by_edition = {k: rows for k, rows in build_edition_sections(pkgs, matrix) if rows}
+    if not current_by_edition:
         return '<p class="empty">No packages published yet.</p>'
     older_releases_by_edition = _older_releases_by_edition(pkgs, matrix)
     older_nightlies_by_edition = _older_nightlies_by_edition(pkgs, matrix)
+    # an edition serving only older builds keeps its heading (pfBlockerNG/pfBlockerNG#4503)
+    editions = _order_edition_keys(
+        {**current_by_edition, **older_releases_by_edition, **older_nightlies_by_edition}
+    )
     out: list[str] = []
     for channel in CH_ORDER:
         channel_body: list[str] = []
-        for edition, rows in sections:
+        for edition in editions:
+            rows = current_by_edition.get(edition, [])
             current = [row for row in rows if row["channel"] == channel]
             older_rows = (
                 older_nightlies_by_edition.get(edition, [])
@@ -1714,8 +1730,6 @@ def write_site(
         0o644,
     )
     desired["browse.html"] = (render_browse_root(site, built, updated).encode(), 0o644)
-    if matrix is not None:
-        desired[ROUTE_MATRIX_SITE_FILE] = ((json.dumps(matrix, indent=2) + "\n").encode(), 0o644)
     for ch in CH_ORDER:
         if not os.path.isdir(os.path.join(site, ch)):
             continue
@@ -1750,8 +1764,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--matrix",
         help="supported-versions build matrix JSON (list of {abi, pfsense_version, variant, "
-        "php_version, py_flavor}) — splits the packages table by pfSense edition. Omitted -> "
-        "a single 'Other builds' table from manifest data.",
+        "php_version, py_flavor, role}) — adds PHP/Python and EOL roles to the editions read "
+        "from the catalogue folders. Omitted -> those details come from each package's manifest.",
     )
     args = ap.parse_args(argv)
     matrix = None
