@@ -1405,11 +1405,12 @@ def _render_catalogue_browse_page(docs: str, full_rel: str, updated: float | Non
 
     subdirs: list[str] = []
     files: list[str] = []
-    # Unified pfsense-* release lines first: always newer than ce-*/plus-* (pfBlockerNG/pfBlockerNG#4502).
-    for name in sorted(os.listdir(src_dir), key=lambda n: (not n.startswith("pfsense-"), n)):
+    for name in sorted(os.listdir(src_dir)):
         if name == "index.html":
             continue  # a leftover autoindex is never repository content (issue #2450)
         (subdirs if os.path.isdir(os.path.join(src_dir, name)) else files).append(name)
+    # Unified pfsense-* release lines first: always newer than ce-*/plus-* (pfBlockerNG/pfBlockerNG#4502).
+    subdirs.sort(key=lambda n: not n.startswith("pfsense-"))
 
     for name in subdirs:
         rows.append(
