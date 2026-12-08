@@ -3682,3 +3682,69 @@ def test_robots_txt_ships_and_blocks_binaries_only() -> None:
         "/stable/ce-2.8/meta",
     ):
         assert not _robots_allows(rules, bad), bad
+
+
+# ── Unified pfSense release lines first (pfBlockerNG/pfBlockerNG#4502) ─────────
+
+
+def test_build_edition_sections_lists_unified_pfsense_before_ce_and_plus() -> None:
+    """Unified pfSense releases are always newer than the split CE/Plus ones, so the
+    landing page lists the pfSense edition first, then CE, then Plus, then Other."""
+    pkgs = [
+        _pkg("edge", "d", "4.0.0", "FreeBSD:15:amd64", "edge/ce-2.8/a.pkg"),
+        _pkg("edge", "d", "4.0.0", "FreeBSD:16:amd64", "edge/plus-26.07/b.pkg"),
+        _pkg("edge", "d", "4.0.0", "FreeBSD:17:amd64", "edge/pfsense-26.10/c.pkg"),
+        _pkg("edge", "d", "4.0.0", "FreeBSD:14:amd64", "edge/other/d.pkg"),
+    ]
+    matrix = [
+        _mx("FreeBSD:15:amd64", "2.8", "CE", "8.3", "py311"),
+        _mx("FreeBSD:16:amd64", "26.07", "Plus", "8.5", "py312"),
+        _mx("FreeBSD:17:amd64", "26.10", "pfSense", "8.5", "py312"),
+    ]
+
+    keys = [k for k, _ in gl.build_edition_sections(pkgs, matrix)]
+
+    assert keys == ["pfSense", "CE", "Plus", "Other"]
+
+
+def test_eol_versions_lists_unified_pfsense_before_ce_and_plus() -> None:
+    """The EOL block follows the same edition order: pfSense, then CE, then Plus."""
+    pkgs = [
+        _eol_pkg("3.1.0_5", "FreeBSD:14:amd64", "ce-2.7"),
+        _eol_pkg("3.0.9_1", "FreeBSD:15:amd64", "plus-25.03"),
+        _eol_pkg("3.3.16", "FreeBSD:17:amd64", "pfsense-26.10"),
+    ]
+    matrix = [
+        _mx_eol("FreeBSD:14:amd64", "2.7", "CE", "8.2", "py311"),
+        _mx_eol("FreeBSD:15:amd64", "25.03", "Plus", "8.3", "py311"),
+        _mx_eol("FreeBSD:17:amd64", "26.10", "pfSense", "8.5", "py312"),
+    ]
+
+    assert [k for k, _, _ in gl.eol_versions(pkgs, matrix)] == ["pfSense", "CE", "Plus"]
+    html = gl._eol_versions_html(pkgs, matrix)
+    assert html.index("<h3>pfSense</h3>") < html.index("<h3>pfSense CE</h3>") < html.index("<h3>pfSense Plus</h3>")
+
+
+def test_catalogue_browse_page_lists_unified_pfsense_dirs_first(tmp_path: Path) -> None:
+    """A channel's browse page lists the pfsense-* release lines first; the CE and Plus
+    lines (and anything else) keep their alphabetical order after them."""
+    docs = tmp_path / "docs"
+    for varver in ("ce-2.8", "ce-2.9", "pfsense-26.10", "pfsense-27.03", "plus-25.11", "plus-26.07"):
+        _touch(docs / "edge" / varver / "x")
+
+    out = gl._render_catalogue_browse_page(str(docs), "edge")
+
+    shown = re.findall(r'href="\./([^"]+)/"', out)
+    assert shown == ["pfsense-26.10", "pfsense-27.03", "ce-2.8", "ce-2.9", "plus-25.11", "plus-26.07"]
+
+
+def test_catalogue_browse_page_keeps_files_alphabetical(tmp_path: Path) -> None:
+    """Only release-line directories move to the front; a file named pfsense-* keeps its
+    alphabetical place among the files."""
+    docs = tmp_path / "docs"
+    _touch(docs / "edge" / "notes.txt")
+    _touch(docs / "edge" / "pfsense-readme.txt")
+
+    out = gl._render_catalogue_browse_page(str(docs), "edge")
+
+    assert out.index("notes.txt") < out.index("pfsense-readme.txt")

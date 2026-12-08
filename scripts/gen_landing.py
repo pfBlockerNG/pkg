@@ -252,9 +252,11 @@ def commit_cell(sha: str) -> str:
     return f'<a href="{SOURCE_REPO_URL}/commit/{_esc(sha)}"><code>{_esc(sha[:7])}</code></a>'
 
 
-# pfSense edition display order + labels (the matrix `variant` field: CE / Plus).
-# A build whose ABI the matrix doesn't cover lands in a trailing "Other" section.
-EDITION_ORDER: list[str] = ["CE", "Plus"]
+# pfSense edition display order + labels (the matrix `variant` field: pfSense / CE / Plus).
+# The unified pfSense line is always newer than the split CE/Plus ones, so it leads
+# (pfBlockerNG/pfBlockerNG#4502). A build whose ABI the matrix doesn't cover lands in a
+# trailing "Other" section.
+EDITION_ORDER: list[str] = ["pfSense", "CE", "Plus"]
 EDITION_LABELS: dict[str, str] = {
     "CE": "pfSense CE",
     "Plus": "pfSense Plus",
@@ -929,7 +931,7 @@ def sort_table_rows(rows: list[dict]) -> None:
 
     pfBlockerNG version desc, then pfSense version desc, then channel (issue #1863). Both
     versions compare number-aware (``ver_key``), never as strings. Editions are already
-    separate tables ordered CE before Plus (``_order_edition_keys``), which is where the
+    separate tables ordered pfSense, CE, then Plus (``_order_edition_keys``), which is where the
     edition rank of the rule lives. Written as stable passes, least significant first.
     """
     rows.sort(key=lambda p: CH_ORDER.index(p["channel"]))
@@ -938,7 +940,7 @@ def sort_table_rows(rows: list[dict]) -> None:
 
 
 def _order_edition_keys(sections: dict[str, list[dict]]) -> list[str]:
-    """Edition display order: CE, then Plus, then any other variant alphabetically,
+    """Edition display order: pfSense, CE, then Plus, then any other variant alphabetically,
     with "Other" (unmatched ABIs) always last."""
     keys = [k for k in EDITION_ORDER if k in sections]
     keys += [k for k in sorted(sections) if k not in EDITION_ORDER and k != "Other"]
@@ -955,7 +957,7 @@ def build_edition_sections(
     Each row is the newest version per (channel, ABI) (build_table), enriched with the
     pfSense version + PHP/Python from the matrix join. A build whose ABI has no matrix
     entry falls into a trailing "Other" section using its manifest-derived php/py, so
-    nothing published is ever hidden. Editions sort CE, then Plus, then the rest; rows
+    nothing published is ever hidden. Editions sort pfSense, CE, then Plus, then the rest; rows
     within each follow the shared table order (``sort_table_rows``).
     """
     sections: dict[str, list[dict]] = {}
@@ -1218,7 +1220,7 @@ def eol_versions(
         row["py"] = _dotted_ver(entry.get("py_flavor", "")) or entry.get("py", "")
         out.append((_edition_key(entry.get("variant", "")), version, row))
 
-    # Sort: edition order (CE < Plus < Other) — each edition is its own table — then the
+    # Sort: edition order (pfSense < CE < Plus < Other) — each edition is its own table — then the
     # shared table order within it: pfBlockerNG version desc, then pfSense version desc
     # (issue #1863). Stable passes, least significant first.
     edition_rank = {k: i for i, k in enumerate(EDITION_ORDER)}
@@ -1229,7 +1231,7 @@ def eol_versions(
 
 
 def _eol_versions_html(pkgs: list[dict], matrix: list[dict] | None) -> str:
-    """The EOL pfSense versions block: one table per edition (CE, Plus), each listing every
+    """The EOL pfSense versions block: one table per edition (pfSense, CE, Plus), each listing every
     route-only pfSense version and the last/highest .pkg still served for it.
 
     Returns "" when no matrix route-only entries exist — the section is entirely absent
@@ -1407,6 +1409,8 @@ def _render_catalogue_browse_page(docs: str, full_rel: str, updated: float | Non
         if name == "index.html":
             continue  # a leftover autoindex is never repository content (issue #2450)
         (subdirs if os.path.isdir(os.path.join(src_dir, name)) else files).append(name)
+    # Unified pfsense-* release lines first: always newer than ce-*/plus-* (pfBlockerNG/pfBlockerNG#4502).
+    subdirs.sort(key=lambda n: not n.startswith("pfsense-"))
 
     for name in subdirs:
         rows.append(
