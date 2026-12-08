@@ -1071,6 +1071,70 @@ def test_build_edition_sections_keeps_distinct_files_a_legacy_layout_cannot_pin(
     }
 
 
+# Editions come from the served catalogue folders, never from the matrix a render was
+# handed (pfBlockerNG/pfBlockerNG#4503). pfSense 26.10, CE 2.9 and Plus 26.07 all share the
+# FreeBSD:16:* ABI, so an ABI join cannot tell them apart.
+_SERVED = {
+    "edge/ce-2.9": ("4.0.0.b7", "CE", "2.9"),
+    "edge/plus-26.07": ("4.0.0.b7", "Plus", "26.07"),
+    "edge/pfsense-26.10": ("4.0.0.b7", "pfSense", "26.10"),
+    "nightly/ce-2.9/amd64": ("4.0.0.b7.20261207224124", "CE", "2.9"),
+    "nightly/pfsense-26.10/amd64": ("4.0.0.b7.20261207224124", "pfSense", "26.10"),
+}
+# A nightly or site-only matrix: CE and Plus only, no pfSense 26.10 row.
+_MATRIX_WITHOUT_PFSENSE = [
+    _mx("FreeBSD:16:*", "2.9", "CE", "8.5", "py311"),
+    _mx("FreeBSD:16:*", "26.07", "Plus", "8.5", "py311"),
+]
+
+
+def _write_served_catalogue(site: Path) -> None:
+    for folder, (version, _edition, _pfsense) in _SERVED.items():
+        _write_pkg(site / folder / f"{_CANON}-{version}.pkg", annotations={}, version=version, abi="FreeBSD:16:*")
+
+
+@pytest.mark.parametrize("matrix", [_MATRIX_WITHOUT_PFSENSE, []], ids=["matrix-without-pfsense", "empty-matrix"])
+def test_build_edition_sections_lists_every_served_folder_in_its_own_edition(
+    tmp_path: Path, matrix: list[dict[str, Any]]
+) -> None:
+    """Given edge and nightly builds served from ce-2.9, plus-26.07 and pfsense-26.10 folders,
+      all on the FreeBSD:16:* ABI, and a matrix that lacks the pfSense row (or is empty),
+    When the edition sections are built,
+    Then each build is listed once, under the edition and pfSense version its folder names,
+      in pfSense, CE, Plus order.
+    """
+    _write_served_catalogue(tmp_path)
+
+    sections = gl.build_edition_sections(gl.collect_packages(str(tmp_path)), matrix)
+
+    assert [edition for edition, _rows in sections] == ["pfSense", "CE", "Plus"]
+    listed = sorted(
+        (edition, row["pfsense_version"], row["rel"]) for edition, rows in sections for row in rows
+    )
+    assert listed == sorted(
+        (edition, pfsense, f"{folder}/{_CANON}-{version}.pkg")
+        for folder, (version, edition, pfsense) in _SERVED.items()
+    )
+
+
+@pytest.mark.parametrize("matrix", [_MATRIX_WITHOUT_PFSENSE, []], ids=["matrix-without-pfsense", "empty-matrix"])
+def test_write_site_landing_shows_every_served_edition(tmp_path: Path, matrix: list[dict[str, Any]]) -> None:
+    """Given a catalogue serving ce-2.9, plus-26.07 and pfsense-26.10 folders,
+      and a matrix that lacks the pfSense row (or is empty),
+    When the site is rendered,
+    Then the landing page has a pfSense, a CE and a Plus table, and no "Other builds" table.
+    """
+    site = tmp_path / "docs"
+    _write_served_catalogue(site)
+
+    gl.write_site(str(site), "https://pkg.pfblockerng.com/", str(_PKG_SITE_DIR), matrix)
+
+    landing = (site / "index.html").read_text()
+    for heading in ("<h4>pfSense</h4>", "<h4>pfSense CE</h4>", "<h4>pfSense Plus</h4>"):
+        assert heading in landing
+    assert "Other builds" not in landing
+
+
 def test_build_edition_sections_sorted_by_pkg_version_then_pfsense_version_desc() -> None:
     """Table order: pfBlockerNG version desc, then pfSense version desc (issue #1863).
 
