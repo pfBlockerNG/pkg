@@ -68,6 +68,10 @@ STAGING_TOP_DIR = "staging"
 # the first publish with this script, never logic this script performs). Derived
 # from CH_ORDER + STAGING_TOP_DIR so the two never drift apart.
 CATALOGUE_DIRS: tuple[str, ...] = (*CH_ORDER, STAGING_TOP_DIR)
+# The --matrix rows the site was last rendered with, kept beside the site so a site-only
+# render (render-pkg-site.sh) keeps the editions the last publish showed
+# (pfBlockerNG/pfBlockerNG#4503). Must equal render-pkg-site.sh's ROUTE_MATRIX_SITE_FILE.
+ROUTE_MATRIX_SITE_FILE = "route-matrix.json"
 # Embed markers in a site-tree .sh file that delimit the hook placeholder body.
 _HOOK_EMBED_BEGIN = "# PFB_EMBED_HOOK_BEGIN"
 _HOOK_EMBED_END = "# PFB_EMBED_HOOK_END"
@@ -1710,6 +1714,8 @@ def write_site(
         0o644,
     )
     desired["browse.html"] = (render_browse_root(site, built, updated).encode(), 0o644)
+    if matrix is not None:
+        desired[ROUTE_MATRIX_SITE_FILE] = ((json.dumps(matrix, indent=2) + "\n").encode(), 0o644)
     for ch in CH_ORDER:
         if not os.path.isdir(os.path.join(site, ch)):
             continue

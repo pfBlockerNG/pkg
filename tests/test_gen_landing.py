@@ -3196,6 +3196,12 @@ def test_catalogue_ownership_prefixes_match_every_renderer_and_publisher() -> No
     assert _shell_catalogue_dirs(_SCRIPTS_DIR / "render-pkg-site.sh") == gl.CATALOGUE_DIRS
     assert _shell_catalogue_dirs(_SCRIPTS_DIR / "publish-pkg-repo.sh") == gl.CATALOGUE_DIRS
 
+
+def test_route_matrix_site_file_matches_the_site_renderer() -> None:
+    """render-pkg-site.sh reads back the matrix file gen_landing.py writes (pfBlockerNG/pfBlockerNG#4503)."""
+    text = (_SCRIPTS_DIR / "render-pkg-site.sh").read_text(encoding="utf-8")
+    assert f'ROUTE_MATRIX_SITE_FILE="{gl.ROUTE_MATRIX_SITE_FILE}"' in text
+
 # ── write_site / main(): the pkg-site renderer CLI (issue #2450) ──────────────
 
 
