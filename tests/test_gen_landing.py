@@ -3820,3 +3820,15 @@ def test_catalogue_browse_page_keeps_files_alphabetical(tmp_path: Path) -> None:
     out = gl._render_catalogue_browse_page(str(docs), "edge")
 
     assert out.index("notes.txt") < out.index("pfsense-readme.txt")
+
+
+def test_an_edition_serving_only_an_older_build_keeps_its_heading() -> None:
+    """Every served version shows (pfBlockerNG/pfBlockerNG#4503): a CE folder still serving an
+    older build than the channel's newest keeps its edition heading and its link."""
+    ce_old = _pkg("edge", "pfSense-pkg-pfBlockerNG", "4.0.0.b6", "FreeBSD:16:amd64", "edge/ce-2.9/a.pkg")
+    unified = _pkg("edge", "pfSense-pkg-pfBlockerNG", "4.0.0.b7", "FreeBSD:16:amd64", "edge/pfsense-26.10/b.pkg")
+
+    html = gl._packages_html([ce_old, unified], None)
+
+    assert "<h4>pfSense CE</h4>" in html, "the CE edition's heading is missing"
+    assert 'href="./edge/ce-2.9/a.pkg"' in html, "the CE build's link is missing"
