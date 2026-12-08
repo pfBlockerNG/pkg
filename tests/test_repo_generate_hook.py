@@ -17,10 +17,18 @@ import repo_conf  # noqa: E402
 _CHANNELS = ("stable", "testing", "edge", "nightly")
 
 
-def _boot(tmp_path: Path, channel: str, url: str, machine: str = "amd64") -> Path:
-    """Seed a CE 2.8.1 box whose `channel` conf points at `url`, run the hook as at boot."""
-    (tmp_path / "version").write_text("2.8.1\n")
-    (tmp_path / "product_label").write_text("pfSense\n")
+def _boot(
+    tmp_path: Path,
+    channel: str,
+    url: str,
+    machine: str = "amd64",
+    *,
+    version: str = "2.8.1",
+    label: str = "pfSense",
+) -> Path:
+    """Seed a repo config and run the installed hook as at boot."""
+    (tmp_path / "version").write_text(version + "\n")
+    (tmp_path / "product_label").write_text(label + "\n")
     conf = tmp_path / f"{channel}.conf"
     conf.write_text(repo_conf.render(url, channel))
     env = {k: v for k, v in os.environ.items() if k != "PFB_BASE_URL"}
@@ -58,3 +66,27 @@ def test_nightly_on_an_unknown_arch_is_left_unchanged(tmp_path: Path) -> None:
     url = "https://fork.example/nightly/ce-2.7/amd64"
     conf = _boot(tmp_path, "nightly", url, machine="i386")
     assert conf.read_text() == repo_conf.render(url, "nightly")
+
+
+@pytest.mark.parametrize(
+    ("label", "prior"),
+    [("Netgate pfSense", "ce-2.9"), ("Netgate pfSense Plus", "plus-26.07")],
+)
+@pytest.mark.parametrize("channel", _CHANNELS)
+def test_unified_pfsense_uses_one_catalog_per_channel(
+    tmp_path: Path, channel: str, label: str, prior: str
+) -> None:
+    base = f"https://fork.example/{channel}"
+    arch = "/aarch64" if channel == "nightly" else ""
+    target = f"{base}/pfsense-26.10{arch}"
+    conf = _boot(tmp_path, channel, f"{base}/{prior}{arch}", "aarch64", version="26.10-BETA", label=label)
+    assert conf.read_text() == repo_conf.render(target, channel)
+    updated_target = f"{base}/pfsense-27.01{arch}"
+    conf = _boot(tmp_path, channel, target, "aarch64", version="27.01-RELEASE", label=label)
+    assert conf.read_text() == repo_conf.render(updated_target, channel)
+
+
+def test_pre_unification_custom_pfsense_catalog_is_untouched(tmp_path: Path) -> None:
+    url = "https://mirror.example/stable/pfsense-26.07"
+    conf = _boot(tmp_path, "stable", url, version="26.07.2-RELEASE", label="Netgate pfSense Plus")
+    assert conf.read_text() == repo_conf.render(url, "stable")
