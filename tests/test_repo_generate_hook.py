@@ -84,3 +84,9 @@ def test_unified_pfsense_uses_one_catalog_per_channel(
     updated_target = f"{base}/pfsense-27.01{arch}"
     conf = _boot(tmp_path, channel, target, "aarch64", version="27.01-RELEASE", label=label)
     assert conf.read_text() == repo_conf.render(updated_target, channel)
+
+
+def test_pre_unification_custom_pfsense_catalog_is_untouched(tmp_path: Path) -> None:
+    url = "https://mirror.example/stable/pfsense-26.07"
+    conf = _boot(tmp_path, "stable", url, version="26.07.2-RELEASE", label="Netgate pfSense Plus")
+    assert conf.read_text() == repo_conf.render(url, "stable")
