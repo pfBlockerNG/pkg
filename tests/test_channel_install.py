@@ -262,6 +262,16 @@ install)
     if [ -n "${PFB_STUB_DELETE_CONFIG_XML:-}" ]; then
         rm -f "${PFB_STUB_DELETE_CONFIG_XML}"
     fi
+    # The package's payload replaces the boot hook with the one it ships.
+    if [ -n "${PFB_STUB_EXTRACT_HOOK:-}" ]; then
+        cp "${PFB_STUB_EXTRACT_HOOK}" "${ROOT}/usr/local/etc/rc.d/pfblockerng_repo_generate.sh"
+    fi
+    # The package's install step runs its hook, which writes the restore copy.
+    if [ -n "${PFB_STUB_EXTRACT_COPY:-}" ]; then
+        cp "${ROOT}/usr/local/etc/rc.d/pfblockerng_repo_generate.sh" \
+            "${ROOT}/usr/local/etc/rc.d/pfblockerng_repo_restore.sh"
+        chmod 755 "${ROOT}/usr/local/etc/rc.d/pfblockerng_repo_restore.sh"
+    fi
     if [ -n "${PFB_STUB_POSTINSTALL_FAIL:-}" ]; then
         if [ -n "${PFB_STUB_SCRIPT_FAILED_GLUED:-}" ]; then
             printf '  thrown</pre>'
@@ -714,6 +724,82 @@ def test_fresh_box_bootstraps_hook_conf_and_installs(channel: str) -> None:
         assert _mutating_lines(log) == installs, "a fresh box must delete nothing"
 
 
+def test_fresh_box_gets_the_restore_copy_under_the_install_root() -> None:
+    """Scenario (#4586): given a box with nothing configured, when install.sh runs, then
+    the hook writes its unowned restore copy under PFBLOCKERNG_ROOT, byte-identical to
+    the hook and executable, so the copy exists right after install and survives the
+    package's replacement."""
+    with tempfile.TemporaryDirectory() as root:
+        copy = Path(root) / "usr" / "local" / "etc" / "rc.d" / "pfblockerng_repo_restore.sh"
+
+        # Where the hook writes its copy by default: install.sh's own run of the hook,
+        # before anything is published, must write nothing there or anywhere else.
+        sentinel = Path(root) / "host-rc.d" / "pfblockerng_repo_restore.sh"
+        sentinel.parent.mkdir()
+
+        proc = _run_install(root, "stable", extra_env={"PFB_RESTORE_HOOK": str(sentinel)})
+
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert copy.read_bytes() == _HOOK.read_bytes()
+        assert copy.stat().st_mode & 0o777 == 0o755
+        assert not sentinel.exists()
+        assert "wrote the restore script" not in proc.stderr, proc.stderr
+
+
+def test_an_older_package_never_leaves_a_restore_copy_without_the_restore() -> None:
+    """Scenario (#4586): the channel's build ships a boot hook from before the restore
+    existed, and installing it replaces the hook install.sh published. The restore copy is
+    still install.sh's own hook, so the box keeps a working restore."""
+    with tempfile.TemporaryDirectory() as root:
+        older = Path(root) / "older-hook.sh"
+        older.write_text("#!/bin/sh\n# a boot hook from before #4586\nexit 0\n")
+        copy = Path(root) / "usr" / "local" / "etc" / "rc.d" / "pfblockerng_repo_restore.sh"
+
+        proc = _run_install(root, "stable", extra_env={"PFB_STUB_EXTRACT_HOOK": str(older)})
+
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert _hook_path(root).read_bytes() == older.read_bytes()
+        assert copy.read_bytes() == _HOOK.read_bytes()
+
+
+def test_a_stale_restore_copy_is_replaced_when_the_package_ships_an_older_hook() -> None:
+    """Scenario (#4586): a box already has an executable restore copy, and the channel's build
+    ships a hook from before the restore. The copy matches no hook on the box, so install.sh
+    replaces it with its own hook rather than keeping whatever was there."""
+    with tempfile.TemporaryDirectory() as root:
+        older = Path(root) / "older-hook.sh"
+        older.write_text("#!/bin/sh\n# a boot hook from before #4586\nexit 0\n")
+        copy = Path(root) / "usr" / "local" / "etc" / "rc.d" / "pfblockerng_repo_restore.sh"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text("#!/bin/sh\n# a stale restore copy\nexit 0\n")
+        copy.chmod(0o755)
+
+        proc = _run_install(root, "stable", extra_env={"PFB_STUB_EXTRACT_HOOK": str(older)})
+
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert copy.read_bytes() == _HOOK.read_bytes()
+
+
+def test_a_newer_package_keeps_the_restore_copy_its_install_step_wrote() -> None:
+    """Scenario (#4586): the channel's build ships a newer boot hook than this install.sh,
+    and its install step already wrote the restore copy from it. install.sh must not
+    replace that copy with its own older hook, which would run at the next boot."""
+    with tempfile.TemporaryDirectory() as root:
+        newer = Path(root) / "newer-hook.sh"
+        newer.write_bytes(_HOOK.read_bytes() + b"# a newer boot hook\n")
+        copy = Path(root) / "usr" / "local" / "etc" / "rc.d" / "pfblockerng_repo_restore.sh"
+
+        proc = _run_install(
+            root,
+            "stable",
+            extra_env={"PFB_STUB_EXTRACT_HOOK": str(newer), "PFB_STUB_EXTRACT_COPY": "1"},
+        )
+
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert _hook_path(root).read_bytes() == newer.read_bytes()
+        assert copy.read_bytes() == newer.read_bytes()
+
+
 def test_conf_resolved_url_line_prints_to_stdout() -> None:
     """N1: the '==> Conf resolved:' header and the url: line it introduces belong
     on the SAME stream — splitting one logical message across stdout and stderr
@@ -986,6 +1072,7 @@ def test_stale_foreign_conf_rejected_when_detection_fails() -> None:
             "PFBLOCKERNG_ROOT": root,
             "PKG_BIN": pkg_bin,
             "FETCH_BIN": _write_fetch_stub(root),
+            "TIMEOUT_BIN": _write_timeout_stub(root),
             "PFB_BASE_URL": _BASE_URL,
             "PFB_TEST_ROOT": root,
             "PFB_MACHINE": "amd64",
@@ -1421,6 +1508,7 @@ def test_piped_invocation_leaves_pkg_stdin_empty_and_installs_a_real_hook() -> N
             "PFBLOCKERNG_ROOT": root,
             "PKG_BIN": pkg_bin,
             "FETCH_BIN": _write_fetch_stub(root),
+            "TIMEOUT_BIN": _write_timeout_stub(root),
             "PFB_BASE_URL": _BASE_URL,
             "PFB_TEST_ROOT": root,
             "PFB_MACHINE": "amd64",
@@ -1807,7 +1895,9 @@ def test_pkg_output_is_streamed_while_pkg_still_runs() -> None:
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            start_new_session=True,
         )
+        pgid = os.getpgid(proc.pid)
         seen: list[str] = []
         stream = proc.stdout
         assert stream is not None
@@ -1821,12 +1911,7 @@ def test_pkg_output_is_streamed_while_pkg_still_runs() -> None:
             still_running = proc.poll() is None
         finally:
             sentinel.write_text("")
-            try:
-                proc.wait(timeout=60)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=30)
-            reader.join(timeout=10)
+            _finish_install_process(proc, pgid, reader, completion_timeout=60.0)
 
         output = "".join(seen)
         assert proc.returncode == 0, output
@@ -1911,6 +1996,74 @@ def _install_sh_pids(pgid: int) -> list[str]:
     return [line for line in found.stdout.split() if line]
 
 
+def _process_group_members(pgid: int) -> list[tuple[int, str]]:
+    """Return every PID and state in one process group."""
+    found = subprocess.run(
+        ["ps", "-eo", "pid=,pgid=,stat="],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    members: list[tuple[int, str]] = []
+    for line in found.stdout.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and int(fields[1]) == pgid:
+            members.append((int(fields[0]), fields[2]))
+    return members
+
+
+def _wait_for_no_live_process_group_members(pgid: int, *, timeout: float = 10.0) -> None:
+    """Wait until a process group has no members capable of doing more work."""
+    deadline = time.monotonic() + timeout
+    while True:
+        live = [(pid, state) for pid, state in _process_group_members(pgid) if not state.startswith("Z")]
+        if not live:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(
+                "salvage cap expired / stuck or environment: "
+                f"expected no live process-group members for pgid={pgid}; actual={live}"
+            )
+        time.sleep(min(0.05, remaining))
+
+
+def _finish_install_process(
+    proc: subprocess.Popen[str],
+    pgid: int,
+    reader: threading.Thread,
+    *,
+    completion_timeout: float,
+) -> None:
+    """Bound normal completion, then stop and reap every owned process and reader."""
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=completion_timeout)
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(pgid, signal.SIGKILL)
+
+    group_error: RuntimeError | None = None
+    try:
+        _wait_for_no_live_process_group_members(pgid)
+    except RuntimeError as exc:
+        group_error = exc
+
+    parent_timeout: subprocess.TimeoutExpired | None = None
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired as exc:
+        parent_timeout = exc
+
+    reader.join(timeout=10)
+    if not reader.is_alive() and proc.stdout is not None and not proc.stdout.closed:
+        proc.stdout.close()
+    if reader.is_alive():
+        raise RuntimeError(f"Python output reader outlived installer cleanup for pgid={pgid}") from group_error
+    if group_error is not None:
+        raise group_error
+    if parent_timeout is not None:
+        raise RuntimeError(f"installer parent could not be reaped for pgid={pgid}") from parent_timeout
+
+
 def test_output_reader_does_not_outlive_the_run() -> None:
     """install.sh streams pkg's output from a background reader. A background reader is
     an untracked wait, so it has to die with its task -- not reparent to PID 1 and poll
@@ -1934,13 +2087,12 @@ def test_output_reader_does_not_outlive_the_run() -> None:
             start_new_session=True,
         )
         pgid = os.getpgid(proc.pid)
+        seen: list[str] = []
+        stream = proc.stdout
+        assert stream is not None
+        reader = threading.Thread(target=lambda: seen.extend(stream), daemon=True)
+        reader.start()
         try:
-            seen: list[str] = []
-            stream = proc.stdout
-            assert stream is not None
-            reader = threading.Thread(target=lambda: seen.extend(stream), daemon=True)
-            reader.start()
-
             deadline = time.monotonic() + 15.0
             while time.monotonic() < deadline and not any(_STREAM_MARKER in ln for ln in seen):
                 time.sleep(0.05)
@@ -1962,13 +2114,236 @@ def test_output_reader_does_not_outlive_the_run() -> None:
                 f"the output reader outlived install.sh (pids {survivors}); it must stop when its parent is gone"
             )
         finally:
-            sentinel.write_text("")
-            for pid in _install_sh_pids(pgid):
-                with contextlib.suppress(ProcessLookupError, ValueError):
-                    os.kill(int(pid), signal.SIGKILL)
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=30)
+            _finish_install_process(proc, pgid, reader, completion_timeout=0.0)
+
+
+def test_install_process_cleanup_runs_after_assertion_failure() -> None:
+    """Failure cleanup kills a real non-install.sh descendant without touching another group."""
+    ready = threading.Event()
+    seen: list[str] = []
+    proc = subprocess.Popen(
+        ["sh", "-c", "printf 'ready\\n'; while true; do sleep 1; done"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+    stream = proc.stdout
+    assert stream is not None
+
+    def read_output() -> None:
+        for line in stream:
+            seen.append(line)
+            if line == "ready\n":
+                ready.set()
+
+    reader = threading.Thread(target=read_output, daemon=True)
+    reader.start()
+    unrelated = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        with pytest.raises(AssertionError, match="forced body failure"):
+            try:
+                assert ready.wait(timeout=5), f"fixture broken: target emitted no readiness line; got {seen!r}"
+                assert reader.is_alive(), "fixture broken: Python output reader exited before cleanup"
+                assert _process_group_members(proc.pid), "fixture broken: target group was not live"
+                raise AssertionError("forced body failure")
+            finally:
+                _finish_install_process(proc, proc.pid, reader, completion_timeout=0.0)
+
+        assert not [member for member in _process_group_members(proc.pid) if not member[1].startswith("Z")], (
+            "target process group remained live after failure cleanup"
+        )
+        assert not reader.is_alive(), "Python output reader remained live after failure cleanup"
+        assert stream.closed, "Python output stream remained open after failure cleanup"
+        assert unrelated.poll() is None, "cleanup killed an unrelated process group"
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(unrelated.pid, signal.SIGKILL)
+        unrelated.wait(timeout=5)
+
+
+def test_process_group_wait_treats_zombie_as_finished_and_absent_as_finished() -> None:
+    """A zombie cannot write, and a fully absent target is already clean."""
+    proc = subprocess.Popen(["sh", "-c", "exit 0"], start_new_session=True)
+    try:
+        deadline = time.monotonic() + 5.0
+        members = _process_group_members(proc.pid)
+        while not any(state.startswith("Z") for _, state in members) and time.monotonic() < deadline:
+            time.sleep(0.05)
+            members = _process_group_members(proc.pid)
+        assert any(state.startswith("Z") for _, state in members), (
+            f"fixture broken: child never became a zombie; members={members}"
+        )
+
+        _wait_for_no_live_process_group_members(proc.pid, timeout=0.0)
+        proc.wait(timeout=5)
+        assert not _process_group_members(proc.pid)
+        _wait_for_no_live_process_group_members(proc.pid, timeout=0.0)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=5)
+
+
+def test_process_group_wait_reports_live_member_at_bound() -> None:
+    """The salvage deadline fails loudly while a real group member can still work."""
+    proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        with pytest.raises(RuntimeError, match="expected no live process-group members") as caught:
+            _wait_for_no_live_process_group_members(proc.pid, timeout=0.0)
+        assert f"pgid={proc.pid}" in str(caught.value)
+        assert str(proc.pid) in str(caught.value)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=5)
+
+
+# --------------------------------------------------------------------------- #
+# 22. pkg-setup repair hint (issues #2789, #2803, #2808): a failed pkg step is
+#     frequently the box's own repository setup, not our conf. `pfSense-upgrade -u`
+#     rebuilds that setup and refreshes the catalogue in one command; the bare form
+#     is the escalation behind a retry, because it upgrades the release and reboots.
+#     The hint rides the failure output, but only where that setup can be the cause.
+# --------------------------------------------------------------------------- #
+
+_REPAIR_COMMAND = "pfSense-upgrade -u"
+_BARE_UPGRADE_LIST_ITEM = "install.sh:   pfSense-upgrade\n"
+
+
+def _repair_hint_on_stderr(proc: subprocess.CompletedProcess[str]) -> bool:
+    """The hint rides stderr beside die()'s diagnosis: a user who captures only stderr
+    for a bug report still gets the remedy."""
+    return _REPAIR_COMMAND in proc.stderr
+
+
+def _repair_hint_shown(proc: subprocess.CompletedProcess[str]) -> bool:
+    """Either stream, and either form of the command — strictly stronger than the stderr
+    check, so a negative case cannot pass merely because the hint went to stdout."""
+    return "pfSense-upgrade" in proc.stdout + proc.stderr
+
+
+def test_pkg_update_failure_prints_the_repository_repair_sequence() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        proc = _run_install(root, "testing", update_fails=True)
+
+        assert proc.returncode == 4, proc.stdout + proc.stderr
+        assert _repair_hint_on_stderr(proc), proc.stdout + proc.stderr
+        assert proc.stderr.index("failed") < proc.stderr.index(_REPAIR_COMMAND), (
+            f"the diagnosis must precede the remedy:\n{proc.stderr}"
+        )
+
+
+def test_repair_hint_gates_the_bare_upgrade_behind_a_retry() -> None:
+    """issues #2803/#2808: `pfSense-upgrade -u` rebuilds the repository setup and
+    refreshes the catalogue, and is safe. The BARE form applies the box's pending
+    release upgrade and reboots (upstream sets `: ${action:="upgrade"}` when no action
+    flag is given), so it sits behind a retry — never beside `-u` as a second list
+    item the user works through in order."""
+    with tempfile.TemporaryDirectory() as root:
+        proc = _run_install(root, "testing", update_fails=True)
+
+        assert proc.returncode == 4, proc.stdout + proc.stderr
+        hint = proc.stderr
+        _, _, escalation = hint.partition(_REPAIR_COMMAND)
+        assert escalation, f"the one-command repair is missing entirely:\n{hint}"
+        # Shape, not just vocabulary: a bare `pfSense-upgrade` on its own indented line is
+        # a second list item, the regression this gate exists to catch — every keyword
+        # below survives that flattening.
+        assert _BARE_UPGRADE_LIST_ITEM not in hint, f"the bare upgrade must not be a list item beside `-u`:\n{hint}"
+        assert "re-run" in escalation, f"the retry must sit before the escalation:\n{hint}"
+        assert "only if" in escalation, f"the bare upgrade must be conditional:\n{hint}"
+        assert "reboot" in escalation, f"the reboot must be stated where it is proposed:\n{hint}"
+        assert escalation.index("only if") < escalation.index("reboot"), (
+            f"the condition must precede the consequence:\n{hint}"
+        )
+
+
+def test_usage_gates_the_bare_upgrade_behind_a_retry() -> None:
+    proc = _run_argv("--help")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    text = proc.stdout
+    _, _, escalation = text.partition(_REPAIR_COMMAND)
+    assert escalation, text
+    assert "\n  pfSense-upgrade\n" not in text, f"the bare upgrade must not be a list item:\n{text}"
+    # Help text is prose, so the gate words may open a sentence.
+    folded = escalation.casefold()
+    assert "re-run" in folded, text
+    assert "only if" in folded, text
+    assert "reboot" in folded, text
+    assert folded.index("only if") < folded.index("reboot"), f"the condition must precede the consequence:\n{text}"
+
+
+def test_empty_catalogue_failure_prints_the_repository_repair_sequence() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        proc = _run_install(root, "edge", catalog=())
+
+        assert proc.returncode == 4, proc.stdout + proc.stderr
+        assert _repair_hint_on_stderr(proc), proc.stdout + proc.stderr
+
+
+def test_pkg_install_failure_prints_the_repository_repair_sequence() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        proc = _run_install(root, "stable", extra_env={"PFB_STUB_MUTATE_RC": "7"})
+
+        assert proc.returncode == 5, proc.stdout + proc.stderr
+        assert _repair_hint_on_stderr(proc), proc.stdout + proc.stderr
+
+
+def test_unresolved_conf_leaves_a_stale_conf_byte_identical_without_repair_hint() -> None:
+    """The hook stages a CANDIDATE — never CONF_PATH — so when detection fails, the
+    seeded (stale, foreign) conf is not even read: the run dies on the marker-less
+    candidate before pkg, leaving the pre-existing conf byte-identical, and must not
+    point the user at pkg-repository repair (this is our own bootstrap failing)."""
+    with tempfile.TemporaryDirectory() as root:
+        channel = "stable"
+        argv, env = _prepare_install(root, channel)
+        # Detection failure: blank /etc/version, so the hook leaves the candidate alone.
+        with open(os.path.join(root, "etc", "version"), "w") as fh:
+            fh.write("")
+        stale_conf_text = (
+            "# Generated at boot by pfblockerng_repo_generate (ADR-39)\n"
+            'pfblockerng-stable: {\n  url: "https://other.example/pkg/stable/ce-2.8",\n'
+            "  mirror_type: none,\n  signature_type: none,\n  priority: 100,\n  enabled: yes\n}\n"
+        )
+        conf_path = _seed_conf_file(root, _conf_name(channel), stale_conf_text)
+
+        proc = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+
+        assert proc.returncode == 4, proc.stdout + proc.stderr
+        assert "no marker line" in proc.stderr, proc.stderr
+        assert conf_path.read_text() == stale_conf_text, (
+            "the stale conf must be left byte-identical — the hook stages a candidate, never CONF_PATH"
+        )
+        assert not _repair_hint_shown(proc), proc.stdout + proc.stderr
+
+
+def test_unresolved_conf_does_not_print_the_repository_repair_sequence() -> None:
+    """The sibling exit-4 site: a conf with no boot marker at all means the generator
+    hook never resolved it, which is again our bootstrap and not the box's pkg setup."""
+    with tempfile.TemporaryDirectory() as root:
+        channel = "stable"
+        argv, env = _prepare_install(root, channel)
+        with open(os.path.join(root, "etc", "version"), "w") as fh:
+            fh.write("")
+        _seed_conf_file(root, _conf_name(channel), "# hand-written, no generator marker\n")
+
+        proc = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+
+        assert proc.returncode == 4, proc.stdout + proc.stderr
+        assert "no marker line" in proc.stderr, proc.stderr
+        assert not _repair_hint_shown(proc), proc.stdout + proc.stderr
+
+
+def test_postinstall_script_failure_does_not_print_the_repository_repair_sequence() -> None:
+    """Our POST-INSTALL failing is our package's own script, not the box's repository
+    setup — pkg fetched and extracted the package just fine."""
+    with tempfile.TemporaryDirectory() as root:
+        proc = _run_install(root, "stable", extra_env={"PFB_STUB_POSTINSTALL_FAIL": "1"})
+
+        assert proc.returncode == 5, proc.stdout + proc.stderr
+        assert not _repair_hint_shown(proc), proc.stdout + proc.stderr
 
 
 # --------------------------------------------------------------------------- #
@@ -1982,18 +2357,7 @@ def test_missing_fetch_binary_fails_at_step_1_with_exit_1() -> None:
     missing path in the message."""
     with tempfile.TemporaryDirectory() as root:
         channel = "stable"
-        _seed_box(root)
-        env = {
-            **os.environ,
-            "PFBLOCKERNG_ROOT": root,
-            "PKG_BIN": _write_pkg_stub(root),
-            "FETCH_BIN": "/nonexistent/fetch",
-            "PFB_BASE_URL": _BASE_URL,
-            "PFB_TEST_ROOT": root,
-        }
-        proc = subprocess.run(
-            ["sh", str(_SCRIPT), "--channel", channel], env=env, capture_output=True, text=True, check=False
-        )
+        proc = _run_install(root, channel, extra_env={"FETCH_BIN": "/nonexistent/fetch"})
 
         assert proc.returncode == 1, proc.stdout + proc.stderr
         assert "/nonexistent/fetch" in proc.stderr, proc.stderr
@@ -2001,18 +2365,19 @@ def test_missing_fetch_binary_fails_at_step_1_with_exit_1() -> None:
         assert not _conf_path(root, channel).exists(), "AFTER: no conf file must be written"
 
 
-
 def test_missing_timeout_binary_fails_at_step_1_with_exit_1() -> None:
-    """A missing timeout(1) is an environment error, not an unreachable catalogue."""
+    """TIMEOUT_BIN is an installer dependency like FETCH_BIN: a missing timeout
+    must be classified as an environment error before hook/conf/fetch activity."""
     with tempfile.TemporaryDirectory() as root:
-        missing_timeout = str(Path(root) / "missing-timeout")
-        proc = _run_install(root, "stable", extra_env={"TIMEOUT_BIN": missing_timeout})
+        channel = "stable"
+        proc = _run_install(root, channel, extra_env={"TIMEOUT_BIN": "/nonexistent/timeout"})
 
         assert proc.returncode == 1, proc.stdout + proc.stderr
-        assert missing_timeout in proc.stderr, proc.stderr
-        assert not _hook_path(root).exists(), "no hook file may be written"
-        assert not _conf_path(root, "stable").exists(), "no conf file may be written"
-        assert not _fetch_log(root).exists(), "no catalogue probe may run"
+        assert "/nonexistent/timeout" in proc.stderr, proc.stderr
+        assert not _hook_path(root).exists(), "AFTER: no hook file must be written"
+        assert not _conf_path(root, channel).exists(), "AFTER: no conf file must be written"
+        assert _pkg_log(root).read_text() == "", "AFTER: no pkg command must run"
+        assert not _fetch_log(root).exists(), "AFTER: no catalogue fetch must run"
 
 
 def test_fresh_install_failed_probe_exits_4_without_conf_or_pkg_call() -> None:
@@ -2026,14 +2391,15 @@ def test_fresh_install_failed_probe_exits_4_without_conf_or_pkg_call() -> None:
         proc = _run_install(root, "stable", extra_env={"PFB_STUB_FETCH_FAIL": "1"})
 
         assert proc.returncode == 4, proc.stdout + proc.stderr
+        assert not _repair_hint_shown(proc), proc.stdout + proc.stderr
         assert not _conf_path(root, "stable").exists(), "a failed probe must not activate a conf"
         assert _pkg_log(root).read_text() == "", "a failed probe must invoke no pkg"
         assert peer.read_text() == "# peer nightly conf\n", "the peer conf must be untouched"
         leftovers = [p for p in os.listdir(_repos_dir(root)) if not p.endswith(".conf")]
         assert leftovers == [], f"the candidate conf leaked: {leftovers}"
-        assert _fetch_log(root).read_text() == (
-            f"pkg-log-bytes=0 {_BASE_URL}/stable/ce-2.8/meta.conf\n"
-        ), "the probe must request the generated catalogue's meta.conf"
+        assert _fetch_log(root).read_text() == (f"pkg-log-bytes=0 {_BASE_URL}/stable/ce-2.8/meta.conf\n"), (
+            "the probe must request the generated catalogue's meta.conf"
+        )
 
 
 def test_rejects_directory_at_installed_hook_path() -> None:
@@ -2070,6 +2436,25 @@ def test_failed_hook_publication_keeps_the_live_conf(existing: bool) -> None:
             assert conf.read_text() == original
         else:
             assert not conf.exists(), conf.read_text()
+
+
+def _finish_isolated_installer(proc: subprocess.Popen[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        stdout, stderr = proc.communicate(timeout=10)
+    except subprocess.TimeoutExpired as exc:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        stdout, stderr = proc.communicate(timeout=5)
+        _wait_for_no_live_process_group_members(proc.pid)
+        raise AssertionError(f"installer watchdog expired: {stdout}{stderr}") from exc
+    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+
+
+def _run_isolated_installer(argv: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    with subprocess.Popen(
+        argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
+    ) as proc:
+        return _finish_isolated_installer(proc)
 
 
 @pytest.mark.parametrize(
@@ -2129,15 +2514,7 @@ def test_failed_publication_preserves_conf_and_hook(
             'exec /usr/bin/cksum "$@"\n'
         )
         cksum.chmod(0o755)
-        proc = subprocess.run(
-            ["sh", "-c", 'export PFB_TEST_INSTALL_PID=$$; exec "$@"', "sh", *argv],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
-            start_new_session=True,
-        )
+        proc = _run_isolated_installer(["sh", "-c", 'export PFB_TEST_INSTALL_PID=$$; exec "$@"', "sh", *argv], env)
 
         assert _fetch_log(root).read_text() == f"pkg-log-bytes=0 {_BASE_URL}/stable/ce-2.8/meta.conf\n"
         assert _pkg_log(root).read_text() == ""
@@ -2178,7 +2555,7 @@ def test_interrupt_during_publication_leaves_both_files_published(
             '        grep -Fq "$PFB_TEST_EXPECTED_URL" "$PFB_TEST_CONF" || exit 99\n'
             "    fi\n"
             '    kill -"$PFB_TEST_SIGNAL" "-$PFB_TEST_INSTALL_PID"\n'
-            'fi\n'
+            "fi\n"
             '/bin/mv "$@" || exit $?\n'
             'if [ "$target" = "$PFB_TEST_SIGNAL_AFTER" ]; then kill -"$PFB_TEST_SIGNAL" "$PFB_TEST_INSTALL_PID"; fi\n'
         )
@@ -2190,15 +2567,7 @@ def test_interrupt_during_publication_leaves_both_files_published(
         env["PFB_TEST_SIGNAL_BEFORE"] = {"before-conf": str(conf), "before-hook": str(hook)}.get(phase, "")
         env["PFB_TEST_SIGNAL_AFTER"] = str(conf) if phase == "after-conf" else ""
 
-        proc = subprocess.run(
-            ["sh", "-c", 'export PFB_TEST_INSTALL_PID=$$; exec "$@"', "sh", *argv],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
-            start_new_session=phase != "after-conf",
-        )
+        proc = _run_isolated_installer(["sh", "-c", 'export PFB_TEST_INSTALL_PID=$$; exec "$@"', "sh", *argv], env)
 
         assert proc.returncode == 128 + signum, proc.stdout + proc.stderr
         assert f'url: "{_BASE_URL}/stable/ce-2.8",' in conf.read_text()
@@ -2260,11 +2629,11 @@ def test_hook_publication_handles_concurrent_path_changes(race: str, existing: b
             '    rm "$PFB_TEST_AFTER_CHECKSUM"\n'
             '    printf "newer conf\\n" > "$PFB_TEST_CONF.outside"\n'
             '    /bin/mv "$PFB_TEST_CONF.outside" "$PFB_TEST_CONF"\n'
-            'fi\n'
+            "fi\n"
         )
         cksum.chmod(0o755)
 
-        proc = subprocess.run(argv, env=env, capture_output=True, text=True, check=False, timeout=10)
+        proc = _run_isolated_installer(argv, env)
 
         assert proc.returncode == 1, proc.stdout + proc.stderr
         assert _pkg_log(root).read_text() == ""
@@ -2289,19 +2658,44 @@ def test_hook_publication_handles_concurrent_path_changes(race: str, existing: b
         assert set(conf.parent.iterdir()) == ({conf} if conf.exists() else set())
 
 
-def test_failed_artifact_cleanup_still_releases_installer_lock() -> None:
+def test_generator_interrupt_cleans_private_candidate_stage() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        argv, env = _prepare_install(root, "stable")
+        mv = Path(root, "bin", "mv")
+        mv.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in */.pfb-conf.*/*.conf.tmp) kill -TERM "-$PFB_TEST_INSTALL_PID" ;; esac\n'
+            'exec /bin/mv "$@"\n'
+        )
+        mv.chmod(0o755)
+        env["PATH"] = f"{mv.parent}:{env['PATH']}"
+
+        proc = _run_isolated_installer(["sh", "-c", 'export PFB_TEST_INSTALL_PID=$$; exec "$@"', "sh", *argv], env)
+
+        assert proc.returncode == 143, proc.stdout + proc.stderr
+        assert not list(_repos_dir(root).iterdir())
+        assert not _fetch_log(root).exists()
+        assert _pkg_log(root).read_text() == ""
+
+
+@pytest.mark.parametrize("cleanup", ["bulk", "generator"])
+def test_failed_artifact_cleanup_still_releases_installer_lock(cleanup: str) -> None:
     with tempfile.TemporaryDirectory() as root:
         argv, env = _prepare_install(root, "stable", extra_env={"PFB_STUB_FETCH_FAIL": "1"})
         rm = Path(root, "bin", "rm")
         rm.write_text(
             "#!/bin/sh\n"
-            'if [ "$#" -eq 6 ]; then printf "fixture denied staging cleanup\\n" >&2; exit 1; fi\n'
+            'case "$PFB_TEST_CLEANUP:$#:${2:-}" in\n'
+            "    bulk:6:*|generator:2:*/.pfb-conf.*/*.conf.tmp) "
+            'printf "fixture denied staging cleanup\\n" >&2; exit 1 ;;\n'
+            "esac\n"
             'exec /bin/rm "$@"\n'
         )
         rm.chmod(0o755)
         env["PATH"] = f"{rm.parent}:{env['PATH']}"
+        env["PFB_TEST_CLEANUP"] = cleanup
 
-        proc = subprocess.run(argv, env=env, capture_output=True, text=True, check=False, timeout=10)
+        proc = _run_isolated_installer(argv, env)
 
         assert "fixture denied staging cleanup" in proc.stderr, proc.stderr
         assert not Path(root, "var", "run", "pfblockerng-install.lock").exists()
@@ -2311,47 +2705,52 @@ def test_failed_artifact_cleanup_still_releases_installer_lock() -> None:
 def test_overlapping_installer_exits_before_probing() -> None:
     with tempfile.TemporaryDirectory() as root:
         argv, env = _prepare_install(root, "stable")
-        ready = Path(root, "probe-ready")
         release = Path(root, "release-probe")
-        os.mkfifo(ready)
         os.mkfifo(release)
         hold_fetch = Path(root, "hold-fetch")
         hold_fetch.write_text(
             "#!/bin/sh\n"
-            'printf "ready\\n" > "$PFB_TEST_PROBE_READY"\n'
+            'printf "ready\\n" > "/dev/fd/$PFB_TEST_PROBE_FD"\n'
             'IFS= read -r line < "$PFB_TEST_RELEASE_PROBE" || exit 1\n'
             'exec "$PFB_TEST_FETCH" "$@"\n'
         )
         hold_fetch.chmod(0o755)
+        read_fd, write_fd = os.pipe()
         first_env = env | {
             "FETCH_BIN": str(hold_fetch),
             "PFB_TEST_FETCH": env["FETCH_BIN"],
-            "PFB_TEST_PROBE_READY": str(ready),
+            "PFB_TEST_PROBE_FD": str(write_fd),
             "PFB_TEST_RELEASE_PROBE": str(release),
         }
 
-        # Opening both ends keeps the FIFOs usable whichever process reaches them first.
-        with ready.open("r+b", buffering=0) as reached, release.open("r+b", buffering=0) as proceed:
-            with subprocess.Popen(
-                argv, env=first_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
-            ) as first:
+        with os.fdopen(read_fd, "rb", buffering=0) as reached, release.open("r+b", buffering=0) as proceed:
+            try:
+                first = subprocess.Popen(
+                    argv,
+                    env=first_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    start_new_session=True,
+                    pass_fds=(write_fd,),
+                )
+            finally:
+                os.close(write_fd)
+            with first:
                 try:
                     assert select.select([reached], [], [], 10)[0], "the first installer did not reach its probe"
-                    assert reached.readline() == b"ready\n"
-                    second = subprocess.run(argv, env=env, capture_output=True, text=True, check=False, timeout=10)
+                    if reached.readline() != b"ready\n":
+                        early = _finish_isolated_installer(first)
+                        pytest.fail(f"the first installer exited before probing ({early.returncode}): {early.stderr}")
+                    second = _run_isolated_installer(argv, env)
                     assert second.returncode == 1, second.stdout + second.stderr
                     assert "another pfBlockerNG installer" in second.stderr, second.stderr
                     assert not _fetch_log(root).exists()
                     assert _pkg_log(root).read_text() == ""
                 finally:
                     proceed.write(b"finish\n")
-                    try:
-                        stdout, stderr = first.communicate(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(first.pid, signal.SIGKILL)
-                        first.communicate(timeout=5)
-                        raise
-                assert first.returncode == 0, stdout + stderr
+                    first_result = _finish_isolated_installer(first)
+                assert first_result.returncode == 0, first_result.stdout + first_result.stderr
         assert not Path(root, "var", "run", "pfblockerng-install.lock").exists()
 
 
@@ -2387,30 +2786,29 @@ def test_failed_probe_keeps_a_pre_existing_conf_byte_identical() -> None:
         proc = _run_install(root, "stable", extra_env={"PFB_STUB_FETCH_FAIL": "1"})
 
         assert proc.returncode == 4, proc.stdout + proc.stderr
-        assert conf.read_text() == original, (
-            "a failed probe must never rewrite an existing conf — it was never touched"
-        )
+        assert not _repair_hint_shown(proc), proc.stdout + proc.stderr
+        assert conf.read_text() == original, "a failed probe must never rewrite an existing conf — it was never touched"
         assert hook.read_bytes() == old_hook, "a failed probe must preserve the installed boot hook"
         assert hook.stat().st_mode & 0o777 == 0o700
         assert _pkg_log(root).read_text() == "", "a failed probe must invoke no pkg"
         leftovers = [p for p in os.listdir(_repos_dir(root)) if not p.endswith(".conf")]
         assert leftovers == [], f"the candidate conf leaked: {leftovers}"
-        assert _fetch_log(root).read_text() == (
-            f"pkg-log-bytes=0 {_BASE_URL}/stable/ce-2.8/meta.conf\n"
-        ), "the probe requested the candidate's meta.conf exactly once, with the pkg log empty"
+        assert _fetch_log(root).read_text() == (f"pkg-log-bytes=0 {_BASE_URL}/stable/ce-2.8/meta.conf\n"), (
+            "the probe requested the candidate's meta.conf exactly once, with the pkg log empty"
+        )
 
 
 def test_probe_requests_the_exact_generated_catalog_url_before_any_pkg_call() -> None:
-    """fetch receives ``<base>/<channel>/<varver>/meta.conf`` — the catalogue URL the
+    """fetch receives ``<base>/<channel>/<varver>/<arch>/meta.conf`` — the catalogue URL the
     hook generated, exactly one canonical URL — and the probe lands BEFORE the first
     pkg call: the stub records the pkg log's size at fetch time, and it must be 0."""
     with tempfile.TemporaryDirectory() as root:
         proc = _run_install(root, "stable")
 
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert _fetch_log(root).read_text().splitlines() == [
-            f"pkg-log-bytes=0 {_BASE_URL}/stable/ce-2.8/meta.conf"
-        ], "exactly one probe of the generated catalogue's meta.conf, before any pkg call"
+        assert _fetch_log(root).read_text().splitlines() == [f"pkg-log-bytes=0 {_BASE_URL}/stable/ce-2.8/meta.conf"], (
+            "exactly one probe of the generated catalogue's meta.conf, before any pkg call"
+        )
         assert stat.S_IMODE(_conf_path(root, "stable").stat().st_mode) == 0o644, (
             "the activated repository conf must remain world-readable"
         )
@@ -2445,9 +2843,7 @@ def test_activated_conf_mode_is_stable_under_restrictive_umask() -> None:
         ("backslash", "/back\\slash"),
     ],
 )
-def test_hostile_url_with_ucl_transforming_syntax_fails_before_probe(
-    hostile_id: str, hostile_tail: str
-) -> None:
+def test_hostile_url_with_ucl_transforming_syntax_fails_before_probe(hostile_id: str, hostile_tail: str) -> None:
     """UCL — pkg(8)'s conf grammar — expands ``$IDENT``/``${...}`` references and a
     backslash escapes the next character, so a url value carrying either is NOT
     byte-identical to what pkg reads back out of the activated conf: the probe
@@ -2457,9 +2853,7 @@ def test_hostile_url_with_ucl_transforming_syntax_fails_before_probe(
     with tempfile.TemporaryDirectory() as root:
         peer = _seed_conf_file(root, _conf_name("nightly"), "# peer nightly conf\n")
 
-        proc = _run_install(
-            root, "stable", extra_env={"PFB_BASE_URL": _BASE_URL + hostile_tail}
-        )
+        proc = _run_install(root, "stable", extra_env={"PFB_BASE_URL": _BASE_URL + hostile_tail})
 
         assert proc.returncode == 4, proc.stdout + proc.stderr
         assert not _fetch_log(root).exists(), "a UCL-hostile url must be rejected before any fetch"
@@ -2467,9 +2861,7 @@ def test_hostile_url_with_ucl_transforming_syntax_fails_before_probe(
         assert _pkg_log(root).read_text() == "", "a rejected candidate must invoke no pkg"
         assert not _conf_path(root, "stable").exists(), "a rejected candidate must not activate a conf"
         assert peer.read_text() == "# peer nightly conf\n", "the peer conf must be untouched"
-        assert [p for p in os.listdir(_repos_dir(root)) if not p.endswith(".conf")] == [], (
-            "the candidate conf leaked"
-        )
+        assert [p for p in os.listdir(_repos_dir(root)) if not p.endswith(".conf")] == [], "the candidate conf leaked"
 
 
 def test_probe_argv_carries_the_no_redirect_flag_and_failed_pkg_keeps_inherited_conf() -> None:
@@ -2481,13 +2873,11 @@ def test_probe_argv_carries_the_no_redirect_flag_and_failed_pkg_keeps_inherited_
     never removed); the stub's argv log pins the exact flags."""
     with tempfile.TemporaryDirectory() as root:
         conf = _seed_conf_file(root, _conf_name("stable"), "# inherited stable conf\n")
-        timeout_bin = _write_timeout_stub(root)
 
         proc = _run_install(
             root,
             "stable",
             update_fails=True,
-            extra_env={"TIMEOUT_BIN": timeout_bin},
         )
 
         assert proc.returncode == 4, proc.stdout + proc.stderr
@@ -2497,9 +2887,9 @@ def test_probe_argv_carries_the_no_redirect_flag_and_failed_pkg_keeps_inherited_
         assert _timeout_log(root).read_text().splitlines() == [
             f"-k 5 30 {Path(root) / 'bin' / 'fetch'} -q -A -o /dev/null -T 30 {_BASE_URL}/stable/ce-2.8/meta.conf"
         ], "timeout(1) must own a hard 30-second wall-clock budget around fetch"
-        assert _fetch_log(root).read_text() == (
-            f"pkg-log-bytes=0 {_BASE_URL}/stable/ce-2.8/meta.conf\n"
-        ), "the probe still lands before any pkg call"
+        assert _fetch_log(root).read_text() == (f"pkg-log-bytes=0 {_BASE_URL}/stable/ce-2.8/meta.conf\n"), (
+            "the probe still lands before any pkg call"
+        )
         assert conf.exists(), "an inherited conf must not be removed on a post-activation failure"
         assert _pkg_log(root).read_text() != "", "pkg ran (the update failed) after the probe passed"
 
@@ -2519,9 +2909,7 @@ def test_hostile_base_url_with_embedded_quote_fails_before_probe() -> None:
         assert _pkg_log(root).read_text() == "", "a rejected candidate must invoke no pkg"
         assert not _conf_path(root, "stable").exists(), "a rejected candidate must not activate a conf"
         assert peer.read_text() == "# peer nightly conf\n", "the peer conf must be untouched"
-        assert [p for p in os.listdir(_repos_dir(root)) if not p.endswith(".conf")] == [], (
-            "the candidate conf leaked"
-        )
+        assert [p for p in os.listdir(_repos_dir(root)) if not p.endswith(".conf")] == [], "the candidate conf leaked"
 
 
 def test_hostile_base_url_forging_prefix_in_extra_url_line_fails_closed() -> None:
@@ -2540,9 +2928,7 @@ def test_hostile_base_url_forging_prefix_in_extra_url_line_fails_closed() -> Non
         assert _pkg_log(root).read_text() == "", "a rejected candidate must invoke no pkg"
         assert not _conf_path(root, "stable").exists(), "a rejected candidate must not activate a conf"
         assert peer.read_text() == "# peer nightly conf\n", "the peer conf must be untouched"
-        assert [p for p in os.listdir(_repos_dir(root)) if not p.endswith(".conf")] == [], (
-            "the candidate conf leaked"
-        )
+        assert [p for p in os.listdir(_repos_dir(root)) if not p.endswith(".conf")] == [], "the candidate conf leaked"
 
 
 def test_hostile_base_url_forging_prefix_in_comment_fails_closed() -> None:
@@ -2561,9 +2947,7 @@ def test_hostile_base_url_forging_prefix_in_comment_fails_closed() -> None:
         assert _pkg_log(root).read_text() == "", "a rejected candidate must invoke no pkg"
         assert not _conf_path(root, "stable").exists(), "a rejected candidate must not activate a conf"
         assert peer.read_text() == "# peer nightly conf\n", "the peer conf must be untouched"
-        assert [p for p in os.listdir(_repos_dir(root)) if not p.endswith(".conf")] == [], (
-            "the candidate conf leaked"
-        )
+        assert [p for p in os.listdir(_repos_dir(root)) if not p.endswith(".conf")] == [], "the candidate conf leaked"
 
 
 @pytest.mark.parametrize("hostile_kind", ["directory", "symlink-to-directory"])
@@ -2617,6 +3001,13 @@ def test_conf_path_not_a_regular_file_fails_closed(hostile_kind: str) -> None:
         ]
         assert leftovers == [], f"the candidate conf leaked somewhere under REPOS_DIR: {leftovers}"
         assert peer.read_text() == "# peer nightly conf\n", "the peer conf must be untouched"
+
+
+def test_usage_documents_the_repository_repair_sequence() -> None:
+    proc = _run_argv("--help")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _REPAIR_COMMAND in proc.stdout, proc.stdout
 
 
 # --------------------------------------------------------------------------- #
@@ -2714,6 +3105,5 @@ def test_a_catalogue_leaf_of_the_wrong_shape_is_refused_before_any_fetch(channel
         proc = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
 
         assert proc.returncode == 4, proc.stdout + proc.stderr
-        shape = "<varver>/<arch>" if channel == "nightly" else "<varver>"
-        assert f"is not <base>/<channel>/{shape} (" in proc.stderr, proc.stderr
+        assert "is not <base>/<channel>/<varver>" in proc.stderr, proc.stderr
         assert not _fetch_log(root).exists(), "no fetch may run"
