@@ -2576,6 +2576,12 @@ def test_published_installer_runs_piped_with_embedded_hook(tmp_path: Path, monke
     assert hook_text.strip(), "installed hook must be non-empty"
     assert "PROVIDE: pfblockerng_repo_generate" in hook_text
 
+    # pfBlockerNG/pfBlockerNG#4586: the published installer leaves the unowned restore
+    # copy of its embedded hook, executable, beside the hook.
+    restore_copy = hook_path.parent / "pfblockerng_repo_restore.sh"
+    assert restore_copy.read_bytes() == _HOOK.read_bytes(), result.stderr
+    assert restore_copy.stat().st_mode & 0o777 == 0o755
+
     conf_path = root / "usr" / "local" / "etc" / "pkg" / "repos" / "pfblockerng-stable.conf"
     assert conf_path.exists(), f"conf not written\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     conf_text = conf_path.read_text()
@@ -2587,9 +2593,10 @@ def test_published_installer_never_treats_the_on_box_hook_as_its_checkout_source
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """The published installer never mistakes the on-box hook for its checkout
-    sibling. From cwd ``/usr/local/etc`` (``ROOT=""``) ``SCRIPT_DIR/rc.d/...`` IS
-    the installed hook path, and a leftover downloaded install.sh sitting there
-    makes the directory look like a checkout; the embedded hook must still win.
+    sibling. From cwd ``/usr/local/etc/rc.d`` (``ROOT=""``) ``SCRIPT_DIR/
+    pfblockerng_repo_generate.sh`` IS the installed hook path, and a leftover
+    downloaded install.sh sitting there makes the directory look like a checkout;
+    the embedded hook must still win.
 
     Before-state: a stale hook AND a leftover install.sh copy are pre-seeded at
     the collision path. After a piped run from that cwd, the installed hook must
@@ -2627,11 +2634,11 @@ def test_published_installer_never_treats_the_on_box_hook_as_its_checkout_source
     hook_path.write_text("#!/bin/sh\n# STALE\n")
     assert hook_path.read_text() == "#!/bin/sh\n# STALE\n", "before-state: the stale hook must be in place"
 
-    # cwd = /usr/local/etc directly — its "rc.d/..." IS the on-box hook path (the
-    # real collision; NOT /usr/local/etc/pkg, one level off). A leftover install.sh
-    # copy also sits here (an earlier manual download), satisfying the old guard's
-    # "-f SCRIPT_DIR/install.sh" even though THIS run is piped fresh.
-    cwd = root / "usr" / "local" / "etc"
+    # cwd = the hook's own directory: HOOK_SRC is "$SCRIPT_DIR/pfblockerng_repo_generate.sh",
+    # so the on-box hook IS the checkout sibling a piped run would resolve. A leftover
+    # install.sh copy also sits here (an earlier manual download), satisfying the old
+    # guard's "-f SCRIPT_DIR/install.sh" even though THIS run is piped fresh.
+    cwd = hook_path.parent
     (cwd / "install.sh").write_text(published_text)
 
     env = {
@@ -2665,7 +2672,7 @@ def test_published_installer_never_treats_the_on_box_hook_as_its_checkout_source
 def test_published_installer_saved_to_disk_still_replaces_a_stale_on_box_hook(tmp_path: Path, monkeypatch: Any) -> None:
     """The same collision, hit by running the published artifact BY PATH rather
     than piped — ``fetch -o install.sh ... && sh install.sh`` saved straight into
-    ``/usr/local/etc``, so ``SCRIPT_DIR`` is that directory and ``HOOK_SRC`` is the
+    ``/usr/local/etc/rc.d``, so ``SCRIPT_DIR`` is that directory and ``HOOK_SRC`` is the
     stale on-box hook itself. The embedded hook must still win.
 
     Before-state: a stale hook is pre-seeded at the on-box path, which is also
@@ -2704,8 +2711,8 @@ def test_published_installer_saved_to_disk_still_replaces_a_stale_on_box_hook(tm
     hook_path.write_text("#!/bin/sh\n# STALE\n")
     assert hook_path.read_text() == "#!/bin/sh\n# STALE\n", "before-state: the stale hook must be in place"
 
-    # The published install.sh SAVED right beside the on-box hook's own directory.
-    saved_install = root / "usr" / "local" / "etc" / "install.sh"
+    # The published install.sh SAVED beside the on-box hook, in its own directory.
+    saved_install = hook_path.parent / "install.sh"
     saved_install.write_text(published_text)
     saved_install.chmod(0o755)
 

@@ -102,3 +102,13 @@ def test_every_run_writes_the_restore_copy(tmp_path: Path) -> None:
     copy = tmp_path / "pfblockerng_repo_restore.sh"
     assert copy.read_bytes() == (_SCRIPTS / "pfblockerng_repo_generate.sh").read_bytes()
     assert copy.stat().st_mode & 0o777 == 0o755
+
+
+def test_a_stale_restore_copy_is_replaced(tmp_path: Path) -> None:
+    """pfBlockerNG/pfBlockerNG#4586: each package version rewrites the copy, so an
+    executable copy left by an older version is replaced, never kept."""
+    copy = tmp_path / "pfblockerng_repo_restore.sh"
+    copy.write_text("#!/bin/sh\n# a restore copy from an older package\nexit 0\n")
+    copy.chmod(0o755)
+    _boot(tmp_path, "stable", "http://pkg.pfblockerng.com/stable/ce-2.7")
+    assert copy.read_bytes() == (_SCRIPTS / "pfblockerng_repo_generate.sh").read_bytes()
