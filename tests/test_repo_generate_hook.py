@@ -112,3 +112,13 @@ def test_a_stale_restore_copy_is_replaced(tmp_path: Path) -> None:
     copy.chmod(0o755)
     _boot(tmp_path, "stable", "http://pkg.pfblockerng.com/stable/ce-2.7")
     assert copy.read_bytes() == (_SCRIPTS / "pfblockerng_repo_generate.sh").read_bytes()
+
+
+def test_an_identical_restore_copy_that_cannot_run_is_made_executable(tmp_path: Path) -> None:
+    """pfBlockerNG/pfBlockerNG#4586: rc.start_packages runs only executable scripts, so a
+    copy with the right bytes but no execute bit is rewritten as 0755, never kept."""
+    copy = tmp_path / "pfblockerng_repo_restore.sh"
+    copy.write_bytes((_SCRIPTS / "pfblockerng_repo_generate.sh").read_bytes())
+    copy.chmod(0o644)
+    _boot(tmp_path, "stable", "http://pkg.pfblockerng.com/stable/ce-2.7")
+    assert copy.stat().st_mode & 0o777 == 0o755
