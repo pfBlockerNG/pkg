@@ -11,10 +11,13 @@
 # nothing (check-then-act throughout). Four near-identical per-channel wrapper
 # scripts added nothing but drift risk over a single --channel argument.
 #
-# WHY EVERY pkg(8) CALL REDIRECTS STDIN FROM /dev/null: the published form is piped into
-# `sh` (`fetch -qo - .../install.sh | sh -s -- --channel <ch>`), so the script's own
-# stdin IS the script text — any child process that reads stdin without redirection
-# would consume trailing script bytes and corrupt the run.
+# WHY EVERY pkg(8) CALL REDIRECTS STDIN FROM /dev/null: the published one-liner is
+# `fetch | sh` (issue #3470), and under that form the script's own stdin IS the
+# script text — any child that reads stdin without redirection would consume
+# trailing script bytes and corrupt the run. A POSIX pipeline's status is the last
+# command, so `fetch | sh` exits 0 when fetch delivers zero bytes (issue #2754);
+# unattended callers use the documented mktemp + fetch-to-file form, whose
+# `[ -s "$t" ]` also refuses a successful empty write.
 #
 # Usage:
 #   install.sh --channel <stable|testing|edge|nightly>   subscribe + install/converge
@@ -22,6 +25,8 @@
 #
 # Published at https://${PFB_REPO_HOST}/install.sh; run ON the box:
 #   fetch -qo - https://${PFB_REPO_HOST}/install.sh | sh -s -- --channel stable
+# Unattended (exits non-zero on a failed or empty fetch):
+#   t=$(mktemp "${TMPDIR:-/tmp}/pfb-install.XXXXXX") && fetch -T 60 -o "$t" https://${PFB_REPO_HOST}/install.sh && [ -s "$t" ] && /bin/sh "$t" --channel stable; e=$?; [ -n "$t" ] && rm -f "$t"; (exit $e)
 #
 # Env (all overridable; forks/staging/tests set these):
 #   PKG_BIN           pkg(8) binary path (default: /usr/local/sbin/pkg)
@@ -40,8 +45,9 @@
 
 set -eu
 
-# The checkout form keeps the hook beside this script; the rendered form embeds
-# the same bytes. Resolve the local fallback once under a CDPATH-neutral lookup.
+# pfBlockerNG/pkg layout: the checkout form keeps the hook beside this script; the
+# rendered form embeds the same bytes. Resolve the local fallback once under a
+# CDPATH-neutral lookup.
 SCRIPT_DIR="$(CDPATH='' cd "$(dirname "$0")" && pwd)"
 HOOK_SRC="${SCRIPT_DIR}/pfblockerng_repo_generate.sh"
 
@@ -91,6 +97,45 @@ die() {
     shift
     printf 'install.sh: %s\n' "$*" >&2
     exit "${_die_code}"
+}
+
+# pfb_pkg_die CODE MSG... — die(), then the pfSense repository-repair sequence, for the
+# failures a broken pkg(8) setup on the box itself can cause: the catalogue refresh, and
+# the delete/install (issue #2789). Stale or half-written Netgate repo files, or an
+# interrupted upgrade, leave pkg unable to refresh ANY catalogue, and no conf this script
+# writes can repair that. Guidance only, never run for the user.
+#
+# `pfSense-upgrade -u` is the whole cheap repair in one command whenever it reaches its
+# work (issue #2808): upstream runs pfSense-repo-setup before dispatching any action,
+# that script runs pfSense-repoc-static itself, and `-u` then forces `pkg update -f`,
+# upgrading pkg and bootstrapping it when the repository moved to metadata version 2. Two
+# early exits precede all of that: the pid lock, which refuses while a boot-time metadata
+# refresh runs, and the block_external_services flag, which exits 0 without doing
+# anything. A BARE
+# `pfSense-upgrade` is NOT a second item beside it: upstream sets
+# `: ${action:="upgrade"}` when no action flag is given, so it applies whatever release
+# the box's branch offers and reboots afterwards. It is the escalation for a mismatch the
+# repository rebuild did not fix, and it is stated as such, with the reboot named where
+# it is proposed (issue #2803).
+#
+# The diagnosis prints FIRST: the remedy is conditional on it, and a reader who has not
+# yet been told what failed cannot judge whether this sequence is their answer.
+# die() exits, hence a wrapper rather than a call beside it.
+#
+# Deliberately NOT used for the conf-resolution failures that also exit 4, nor for a
+# package-script failure, where pkg fetched and extracted fine and the box's repository
+# setup is not implicated — a hint pointing at the wrong cause costs more than none.
+pfb_pkg_die() {
+    _pkg_die_code="$1"
+    shift
+    printf 'install.sh: %s\n' "$*" >&2
+    cat >&2 <<'HINT'
+install.sh: if this box's own pkg setup is at fault, rebuild it and re-run this script:
+install.sh:   pfSense-upgrade -u
+install.sh: only if the re-run still fails, escalate to a bare pfSense-upgrade — it applies
+install.sh: any pfSense release upgrade the box's branch offers, and reboots when it does.
+HINT
+    exit "${_pkg_die_code}"
 }
 
 # _pkg ARGS... — every pkg(8) invocation: /dev/null stdin (piped-script safety, see
@@ -284,7 +329,7 @@ _pkg_mutate() {
     printf 'done\n' >"${_mut_done}"
     wait "${_mut_reader}" 2>/dev/null || true
     if [ "${_mut_rc}" -ne 0 ]; then
-        die "${_mut_code}" "${_mut_msg}"
+        pfb_pkg_die "${_mut_code}" "${_mut_msg}"
     fi
     while IFS= read -r _mut_line || [ -n "${_mut_line}" ]; do
         # Hook stdout often ends without a newline, so pkg's message is glued
@@ -310,6 +355,13 @@ Usage:
 
 Published at https://${PFB_REPO_HOST}/install.sh; run ON the box:
   fetch -qo - https://${PFB_REPO_HOST}/install.sh | sh -s -- --channel <stable|testing|edge|nightly>
+Unattended (exits non-zero on a failed or empty fetch):
+USAGE
+    # Single-quoted format: dash/set -u must not expand $t or $(mktemp) while
+    # printing help. ${PFB_REPO_HOST} is the %s argument (issue #2756).
+    # shellcheck disable=SC2016
+    printf '  t=$(mktemp "${TMPDIR:-/tmp}/pfb-install.XXXXXX") && fetch -T 60 -o "$t" https://%s/install.sh && [ -s "$t" ] && /bin/sh "$t" --channel <stable|testing|edge|nightly>; e=$?; [ -n "$t" ] && rm -f "$t"; (exit $e)\n' "${PFB_REPO_HOST}"
+    cat <<'USAGE_TAIL'
 
 Installs the boot-time repo-conf generator hook (ADR-39), subscribes this box to the
 named channel ALONE (retiring any other pfBlockerNG channel conf), then installs or
@@ -325,30 +377,62 @@ Exit codes:
      version -t gave no usable answer
   5  a pkg operation (delete/install) failed, including a package-script failure while pkg exited 0
   6  post-install verification failed
-USAGE
+
+A failed pkg step is often this box's own repository setup rather than the pfBlockerNG
+conf: rebuild it, then re-run this script.
+
+  pfSense-upgrade -u
+
+That one command re-fetches the repository settings (it runs pfSense-repo-setup, which
+runs pfSense-repoc-static) and then forces a catalogue refresh, upgrading or
+re-bootstrapping pkg itself if the repository requires it. "Another instance is already
+running" means a boot-time metadata refresh holds the lock; wait for it and retry.
+
+Only if the re-run still fails, escalate to a bare pfSense-upgrade. With no arguments it
+applies any pfSense release upgrade the box's branch offers, and reboots when it does, so
+it is a deliberate last step rather than part of the repair above.
+USAGE_TAIL
 }
 
 # pfb_emit_embedded_hook — print the rc.d generator hook to stdout. In the repository
 # copy this is a STUB that fails loud: the standalone
-# scripts/pfblockerng_repo_generate.sh is the source of truth, used directly
-# from a checkout via HOOK_SRC. The website build
-# (gen_landing.py) replaces the body between the PFB_EMBED markers with the hook in a
-# single-quoted heredoc, producing the self-contained install.sh served at
-# <base>/install.sh for `fetch | sh`.
+# scripts/pfblockerng_repo_generate.sh (in pfBlockerNG/pkg) is the hook, used
+# directly from a checkout via HOOK_SRC. The pkg-owned website renderer replaces
+# the body between the PFB_EMBED markers with the hook in a single-quoted
+# heredoc, producing the self-contained install.sh served at <base>/install.sh
+# for leftover `fetch | sh` users and the published fetch-to-file form.
 pfb_emit_embedded_hook() {
-    # PFB_EMBED_HOOK_BEGIN — do not edit; replaced by gen_landing.py at website-build time.
+    # PFB_EMBED_HOOK_BEGIN — do not edit; replaced by the pkg-owned website renderer.
     cat <<'PFB_HOOK_HEREDOC'
 #!/bin/sh
 # /usr/local/etc/rc.d/pfblockerng_repo_generate.sh — boot-time repo-conf
-# regenerator (ADR-39). Installed by install.sh.
+# regenerator (ADR-39). Installed by the package and by install.sh.
 #
-# JOB 1 — WHAT IT DOES (and nothing more): for each pfBlockerNG pkg-repo conf
-# file that EXISTS, it detects this box's pfSense edition/version and
-# overwrites the conf with the canonical body — a fully-resolved catalog URL
-# for the box's variant (ADR-17 / ADR-20) plus a marker comment. No pkg call,
-# no network fetch, no snapshot, no reconcile. It is a conf REGENERATOR:
-# re-deriving the conf from scratch is strictly simpler — and never wrong —
-# than diffing and patching one in place.
+# ONE FILE, TWO SCRIPTS (issue #4586). The package owns this file. Every run of
+# it first writes an exact copy of itself to /usr/local/etc/rc.d/
+# pfblockerng_repo_restore.sh, which no package owns, and the copy acts on its
+# own name. pfSense 26.10's pkgbase migration force-reinstalls every package
+# from Netgate's repository: it replaces our package with Netgate's build of the
+# same name and deletes every file ours owned, this one included. The copy
+# survives that, and at the next boot it brings the box back:
+#
+#   1. it regenerates the channel conf for the box's current catalogue (below);
+#   2. in the background, at most once per boot, it reinstalls our build from
+#      that catalogue when the installed package came from another repository
+#      or its pfb_build_record names another catalogue (_restore_package()).
+#
+# Each package version rewrites the copy, so the restore logic stays current.
+# Verbs: `start` is the boot (rc.start_packages runs every rc.d *.sh with it);
+# there the owned script only refreshes the copy and leaves the conf to it.
+# `onestart` is how the package's install step and install.sh run the script,
+# inside or ahead of a pkg transaction: it regenerates the conf, never calls
+# pkg, and the copy it writes is the only other effect.
+#
+# THE CONF: for each pfBlockerNG pkg-repo conf file that EXISTS, it detects this
+# box's pfSense edition/version and overwrites the conf with the canonical body —
+# a fully-resolved catalog URL for the box's variant (ADR-17 / ADR-20) plus a
+# marker comment. Re-deriving the conf from scratch is strictly simpler — and
+# never wrong — than diffing and patching one in place.
 #
 # The one thing it does NOT re-derive is the catalog BASE. With no environment
 # (which is every boot) the base is read back out of the conf's own url, so only
@@ -360,25 +444,27 @@ pfb_emit_embedded_hook() {
 # requires a reboot and moves the catalog subtree; regenerating here keeps the
 # conf's url aligned with no extra upgrade hook to register.
 #
-# rc.d ordering: REQUIRE FILESYSTEMS (so /usr/local is mounted) and
-# BEFORE NETWORKING (so the conf is correct before anything that could invoke
-# pkg over the network runs). Safe to run this early precisely because it is
-# local-file-only — it touches no network and no daemon.
+# rc.d ordering does not apply: pfSense's /etc/rc runs no rcorder over
+# /usr/local/etc/rc.d. rc.start_packages starts every *.sh there, in the
+# background and with networking up, after `pfSense-upgrade -b 3` has finished
+# the boot's package work. The conf is therefore only correct for the NEXT pkg
+# run after an OS upgrade, which is why the restore step exists (issue #4586).
 #
 # HARD RULE: every path ends in `exit 0`. This hook MUST NEVER wedge boot.
 #
 # Detection: unified versions use pfsense; older versions use plus when
-# /etc/product_label contains 'Plus', otherwise ce. The version is major.minor of /etc/version, with any dash suffix (e.g.
+# /etc/product_label contains 'Plus', otherwise ce. The version is major.minor
+# of /etc/version, with any dash suffix (e.g.
 # "-BETA"/"-RC") stripped FIRST. This MIRRORS catalog_name_from_version() in
-# scripts/catalogue_engine.py exactly, including that strip: a live box's
+# scripts/build-repo-portable.py exactly, including that strip: a live box's
 # /etc/version can carry a pre-release suffix the matrix's version never does
 # (issue #1786), and the producers strip it identically so a pre-release box and
-# the publisher agree on one catalog dir (issue #1965). Tagged channels are
-# arch-less since issue #1806 (NO_ARCH); Nightly adds a per-arch leaf named by
-# `uname -p` (issue #4322), so this hook still never calls `pkg`.
+# the publisher agree on one catalog dir (issue #1965). Arch-less since issue #1806 (NO_ARCH) — the catalog
+# no longer has a per-arch leaf, so detection no longer calls `pkg` (it used to
+# read `pkg config abi` only to derive that leaf); only the restore step does.
 #
-# The emitted conf body is BYTE-IDENTICAL to scripts/repo_conf.py's render()
-# (pinned by tests/test_repo_generate_hook.py).
+# The emitted conf body is BYTE-IDENTICAL to `build-repo.sh --print-conf` and
+# `build-repo-portable.py --print-conf` (pinned by tests/test_repo_conf_generators.py).
 #
 # POSIX sh only; quote all expansions.
 
@@ -392,9 +478,14 @@ pfb_emit_embedded_hook() {
 
 # PROVIDE: pfblockerng_repo_generate
 # REQUIRE: FILESYSTEMS
-# BEFORE: NETWORKING
 
-name="pfblockerng_repo_generate"
+# The script acts on its own name: the package-owned hook, or the restore copy.
+_pfb_self="$0"
+case "${0##*/}" in
+    pfblockerng_repo_restore.sh) name="pfblockerng_repo_restore" ;;
+    *) name="pfblockerng_repo_generate" ;;
+esac
+_pfb_verb="${1:-onestart}"
 
 # On-box paths (installed by install.sh). Override
 # via env for tests.
@@ -413,6 +504,14 @@ name="pfblockerng_repo_generate"
 : "${PFB_FINGERPRINT_DIR:=/usr/local/etc/pkg/fingerprints/pfblockerng}"
 : "${PFB_PRODUCT_LABEL:=/etc/product_label}"
 : "${PFB_VERSION_FILE:=/etc/version}"
+# The restore copy and what its repair uses (issue #4586).
+: "${PFB_RESTORE_HOOK:=/usr/local/etc/rc.d/pfblockerng_repo_restore.sh}"
+: "${PFB_PKG_BIN:=/usr/local/sbin/pkg}"
+: "${PFB_TIMEOUT_BIN:=/usr/bin/timeout}"
+: "${PFB_REPAIR_MARKER:=/var/run/pfblockerng_repo_restore.boot}"
+# Outside /var/log/pfblockerng: the reinstall uninstalls the package it replaces, whose
+# uninstall step deletes that folder unless the user keeps pfBlockerNG's settings.
+: "${PFB_REPAIR_LOG:=/var/log/pfblockerng_repo_restore.log}"
 
 # The catalog base. NOT defaulted into PFB_BASE_URL: an explicitly exported
 # PFB_BASE_URL (install.sh, the smoke guests, a fork bootstrap) must stay
@@ -700,13 +799,154 @@ _regen_one() {
     # No %/ here: a base derived from the conf is already bare, except for the
     # degenerate "file://" (a catalogue rooted at /), whose slash is load-bearing.
     _ro_url="${_ro_base}/${_ro_channel}/${_ro_catalog}"
-    if _emit_conf "${_ro_channel}" "${_ro_repo}" "${_ro_url}" > "${_ro_conf}.tmp" 2>/dev/null \
-        && mv "${_ro_conf}.tmp" "${_ro_conf}" 2>/dev/null; then
+    # Each writer stages in a file of its own: rc.start_packages can start an older
+    # package's hook beside the restore script, and both rewrite this conf (#4586).
+    # mktemp's name never ends in .conf, so pkg never reads a staged file. mktemp creates
+    # it 0600; chmod =rw, with no who, gives it the mode the umask gives a new file.
+    # It already exists, so >| writes into it even with set -C on.
+    _ro_tmp="$(mktemp "${_ro_conf}.XXXXXX" 2>/dev/null)" || _ro_tmp=''
+    if [ -n "${_ro_tmp}" ] && _emit_conf "${_ro_channel}" "${_ro_repo}" "${_ro_url}" >| "${_ro_tmp}" 2>/dev/null \
+        && chmod '=rw' "${_ro_tmp}" 2>/dev/null && mv "${_ro_tmp}" "${_ro_conf}" 2>/dev/null; then
         printf '[%s] INFO: regenerated %s -> %s\n' "${name}" "${_ro_conf}" "${_ro_url}" >&2
+        _REGEN_CATALOG="${_ro_catalog}"
     else
-        rm -f "${_ro_conf}.tmp" 2>/dev/null
+        [ -z "${_ro_tmp}" ] || rm -f "${_ro_tmp}" 2>/dev/null
         printf '[%s] WARNING: could not rewrite %s\n' "${name}" "${_ro_conf}" >&2
     fi
+}
+
+# The catalogue this run regenerated a conf for (empty: none was regenerated).
+_REGEN_CATALOG=''
+
+# Write this script's exact bytes to the restore copy, atomically: the copy may be
+# running at that moment (rc.start_packages starts both), and a rename leaves the
+# running shell on the file it opened.
+_refresh_restore() {
+    if cmp -s "${_pfb_self}" "${PFB_RESTORE_HOOK}" 2>/dev/null && [ -x "${PFB_RESTORE_HOOK}" ]; then
+        return 0
+    fi
+    _rr_dir="${PFB_RESTORE_HOOK%/*}"
+    # Hidden and not ending in .sh, so rc.start_packages' *.sh never starts it.
+    _rr_tmp="${_rr_dir}/.${PFB_RESTORE_HOOK##*/}.$$"
+    if cp "${_pfb_self}" "${_rr_tmp}" 2>/dev/null \
+        && chmod 755 "${_rr_tmp}" 2>/dev/null && mv -f "${_rr_tmp}" "${PFB_RESTORE_HOOK}" 2>/dev/null; then
+        printf '[%s] INFO: wrote the restore script %s\n' "${name}" "${PFB_RESTORE_HOOK}" >&2
+        return 0
+    fi
+    rm -f "${_rr_tmp}" 2>/dev/null
+    printf '[%s] WARNING: could not write the restore script %s\n' "${name}" "${PFB_RESTORE_HOOK}" >&2
+}
+
+_restore_log() {
+    printf '%s [%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "${name}" "$*" >>"${PFB_REPAIR_LOG}" 2>/dev/null
+}
+
+# Bring the installed package back onto this box's catalogue. $1 = channel,
+# $2 = the box's catalogue (<varver>). Runs in the background, so nothing here can
+# hold up boot; every outcome is logged and every path returns 0.
+RESTORE_PKG='pfSense-pkg-pfBlockerNG'
+_restore_package() {
+    _rp_repo="pfblockerng-$1"
+    _rp_catalog="$2"
+    _rp_from="$("${PFB_PKG_BIN}" query '%R' "${RESTORE_PKG}" 2>/dev/null)"
+    if [ -z "${_rp_from}" ]; then
+        _restore_log "${RESTORE_PKG} is not installed — nothing to restore"
+        return 0
+    fi
+    # pkg's name for a package added from a file, such as a branch build under test.
+    if [ "${_rp_from}" = 'unknown-repository' ]; then
+        _restore_log "${RESTORE_PKG} was added from a file, not a repository — leaving it"
+        return 0
+    fi
+    _rp_built="$("${PFB_PKG_BIN}" query '%At %Av' "${RESTORE_PKG}" 2>/dev/null |
+        sed -n 's/^pfb_build_record .*"route"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    # Nightly builds once per runtime tuple and serves that build to every catalogue
+    # sharing it (issue #2926), so its route may name another catalogue: there the
+    # repository alone decides.
+    [ "$1" != 'nightly' ] || _rp_built=''
+    # The route is "<channel>/<varver>"; only the catalogue half has to match. A
+    # Stable release is copied unchanged into the Testing and Edge catalogues
+    # (issue #2251), so its channel half names the slower channel. A build with no
+    # record (an older or hand-built one) from our repository is left alone: the
+    # repository is the only signal it carries.
+    if [ "${_rp_from}" = "${_rp_repo}" ] && { [ -z "${_rp_built}" ] || [ "${_rp_built#*/}" = "${_rp_catalog}" ]; }; then
+        _restore_log "${RESTORE_PKG} is installed from ${_rp_repo} for ${_rp_catalog} — nothing to restore"
+        return 0
+    fi
+    _restore_log "${RESTORE_PKG} is installed from ${_rp_from} (route ${_rp_built:-none}); this box's catalogue is ${_rp_catalog} in ${_rp_repo} — restoring"
+    if ! "${PFB_TIMEOUT_BIN}" -k 10 300 "${PFB_PKG_BIN}" update -r "${_rp_repo}"; then
+        _restore_log "pkg update -r ${_rp_repo} failed — not restoring"
+        return 0
+    fi
+    # The newest build the catalogue offers, by pkg's own comparator: catalogue
+    # order is not version order (issue #2393).
+    _rp_offered=''
+    for _rp_v in $("${PFB_PKG_BIN}" rquery -r "${_rp_repo}" '%v' "${RESTORE_PKG}" 2>/dev/null); do
+        if [ -z "${_rp_offered}" ] ||
+            [ "$("${PFB_PKG_BIN}" version -t "${_rp_v}" "${_rp_offered}" 2>/dev/null)" = '>' ]; then
+            _rp_offered="${_rp_v}"
+        fi
+    done
+    if [ -z "${_rp_offered}" ]; then
+        _restore_log "${_rp_repo} offers no ${RESTORE_PKG} — not restoring"
+        return 0
+    fi
+    # The exact version our catalogue offers, and no -r: -r would confine the
+    # dependencies to our repository too, where they are not (issue #3484). The
+    # re-read below proves which repository the build came from. No timeout(1)
+    # either: the post-install step starts pfBlockerNG's daemons, and FreeBSD's
+    # timeout reaps and finally kills every descendant. pkg's own fetch timeout
+    # still bounds a stalled download.
+    if ! "${PFB_PKG_BIN}" install -y -f "${RESTORE_PKG}-${_rp_offered}"; then
+        _restore_log "pkg install -f ${RESTORE_PKG}-${_rp_offered} failed — not restored"
+        return 0
+    fi
+    _rp_now="$("${PFB_PKG_BIN}" query '%R' "${RESTORE_PKG}" 2>/dev/null)"
+    if [ "${_rp_now}" = "${_rp_repo}" ]; then
+        _restore_log "restored ${RESTORE_PKG}-${_rp_offered} from ${_rp_repo}"
+    else
+        _restore_log "installed ${RESTORE_PKG}-${_rp_offered}, but it still reports repository ${_rp_now:-unknown}"
+    fi
+    return 0
+}
+
+# Start the restore in the background, at most once per boot (rc.start_packages
+# also runs on later package restarts). Only a box with exactly one channel conf,
+# freshly regenerated for this box, is restored: the repair must install from the
+# box's own catalogue and from nowhere else.
+_restore_spawn() {
+    _rs_count=0
+    _rs_channel=''
+    [ ! -f "${PFB_STABLE_CONF}" ] || { _rs_count=$((_rs_count + 1)); _rs_channel='stable'; }
+    [ ! -f "${PFB_TESTING_CONF}" ] || { _rs_count=$((_rs_count + 1)); _rs_channel='testing'; }
+    [ ! -f "${PFB_EDGE_CONF}" ] || { _rs_count=$((_rs_count + 1)); _rs_channel='edge'; }
+    [ ! -f "${PFB_NIGHTLY_CONF}" ] || { _rs_count=$((_rs_count + 1)); _rs_channel='nightly'; }
+    mkdir -p "${PFB_REPAIR_LOG%/*}" 2>/dev/null
+    if [ "${_rs_count}" -ne 1 ]; then
+        _restore_log "${_rs_count} pfBlockerNG channel confs exist and a box subscribes to one — not restoring"
+        return 0
+    fi
+    if [ -z "${_REGEN_CATALOG}" ]; then
+        _restore_log "the ${_rs_channel} conf was not regenerated for this box — not restoring from it"
+        return 0
+    fi
+    # pfSense empties /var/run at every boot, so the marker's existence is the boot's
+    # record; set -C creates it atomically, so of two runs only one goes on.
+    if ! (set -C; true >"${PFB_REPAIR_MARKER}") 2>/dev/null; then
+        [ -e "${PFB_REPAIR_MARKER}" ] ||
+            _restore_log "could not record this boot in ${PFB_REPAIR_MARKER} — not restoring"
+        return 0
+    fi
+    # exec, not a redirection on the call: the shell would keep saved copies of the
+    # caller's descriptors open for the repair's whole run, and a caller reading this
+    # script's output would wait for the repair after all.
+    (
+        exec </dev/null >>"${PFB_REPAIR_LOG}" 2>&1
+        _restore_package "${_rs_channel}" "${_REGEN_CATALOG%%/*}"
+    ) &
+    # Tests only: wait for the repair to finish.
+    [ "${PFB_REPAIR_WAIT:-0}" != 1 ] || wait
+    return 0
 }
 
 # Regenerate each channel's conf independently (channel keyed by conf path). Only
@@ -714,6 +954,25 @@ _regen_one() {
 # orphan guard skips every absent conf, so a box on one channel stays on that one
 # channel across a reboot (single-repository subscription, issue #2148).
 pfblockerng_repo_generate_start() {
+    # The owned hook keeps the restore copy current. At boot the copy, started by
+    # rc.start_packages beside this one, owns the conf and the repair; a copy
+    # created only now missed rc.start_packages' list, so it is run here instead.
+    # With no copy at all, this script regenerates the conf itself, as it did
+    # before the copy existed.
+    if [ "${name}" = 'pfblockerng_repo_generate' ]; then
+        _rs_listed=0
+        [ ! -x "${PFB_RESTORE_HOOK}" ] || _rs_listed=1
+        _refresh_restore
+        if [ "${_pfb_verb}" = 'start' ] && [ -f "${PFB_RESTORE_HOOK}" ]; then
+            [ "${_rs_listed}" -eq 1 ] || sh "${PFB_RESTORE_HOOK}" start
+            return 0
+        fi
+    fi
+    # The restore copy outlives the package: with no channel conf it touches nothing.
+    if [ "${name}" = 'pfblockerng_repo_restore' ] && [ ! -f "${PFB_STABLE_CONF}" ] &&
+        [ ! -f "${PFB_TESTING_CONF}" ] && [ ! -f "${PFB_EDGE_CONF}" ] && [ ! -f "${PFB_NIGHTLY_CONF}" ]; then
+        return 0
+    fi
     # FIRST, and a hard gate: a conf that requires a signature is useless without the
     # key that validates it, and a box that got one could no longer reach the repository
     # that would fix it. If the store cannot be written, every conf is left exactly as
@@ -727,6 +986,9 @@ pfblockerng_repo_generate_start() {
     _regen_one "${PFB_TESTING_CONF}" 'testing' 'pfblockerng-testing'
     _regen_one "${PFB_EDGE_CONF}"    'edge'    'pfblockerng-edge'
     _regen_one "${PFB_NIGHTLY_CONF}" 'nightly' 'pfblockerng-nightly'
+    if [ "${name}" = 'pfblockerng_repo_restore' ] && [ "${_pfb_verb}" = 'start' ]; then
+        _restore_spawn
+    fi
     return 0
 }
 
@@ -740,7 +1002,8 @@ if [ -r /etc/rc.subr ]; then
     stop_cmd=":"
     load_rc_config "${name}"
     : "${pfblockerng_repo_generate_enable:=YES}"
-    run_rc_command "${1:-onestart}"
+    : "${pfblockerng_repo_restore_enable:=YES}"
+    run_rc_command "${_pfb_verb}"
 else
     pfblockerng_repo_generate_start
 fi
@@ -826,6 +1089,8 @@ pfb_channel_install() {
     _candidate_cleanup() {
         rm -f "${_candidate:-}" "${_hook_tmp:-}" "${_hook_candidate:-}" "${_conf_previous:-}" "${_conf_owned:-}" || :
         if [ -n "${_conf_stage}" ]; then
+            # The generator stages its rewrite in a mktemp sibling of the conf (#4586).
+            rm -f "${_conf_stage}/${CONF_NAME}".* || :
             rmdir "${_conf_stage}/previous" "${_conf_stage}" 2>/dev/null || :
         fi
         [ -z "${_hook_stage}" ] || rmdir "${_hook_stage}" 2>/dev/null || :
@@ -895,6 +1160,9 @@ pfb_channel_install() {
     printf '==> Running the generator hook to resolve the conf now\n'
     _no_conf="${REPOS_DIR}/.pfb-no-such-conf"
     _own_conf_var="PFB_$(printf '%s' "${PFB_CHANNEL}" | tr '[:lower:]' '[:upper:]')_CONF"
+    # The hook refreshes its restore copy (#4586) on every run. Named as its own copy,
+    # the executable candidate skips that, so nothing lands in rc.d before publication.
+    chmod 700 "${_hook_tmp}" || die 1 "could not make the staged boot hook executable"
     env PFB_STABLE_CONF="${_no_conf}" \
         PFB_TESTING_CONF="${_no_conf}" \
         PFB_EDGE_CONF="${_no_conf}" \
@@ -904,6 +1172,7 @@ pfb_channel_install() {
         PFB_FINGERPRINT_DIR="${FINGERPRINT_DIR}" \
         PFB_PRODUCT_LABEL="${ROOT}/etc/product_label" \
         PFB_VERSION_FILE="${ROOT}/etc/version" \
+        PFB_RESTORE_HOOK="${_hook_tmp}" \
         sh "${_hook_tmp}" onestart </dev/null || true
 
     if ! grep -q "${CONF_MARKER}" "${_candidate}" 2>/dev/null; then
@@ -1007,8 +1276,7 @@ pfb_channel_install() {
         ln -P "${CONF_PATH}" "${_conf_previous}" ||
             die 1 "could not preserve the current repository conf ${CONF_PATH}"
     fi
-    rm -f "${_hook_tmp}"
-    _hook_tmp=""
+    # _hook_tmp stays until the end: the restore copy is written from it.
 
     # Preserve the candidate's identity and contents across the rename for rollback.
     _conf_owned="${_candidate}.active"
@@ -1075,7 +1343,7 @@ pfb_channel_install() {
     printf '==> pkg update -f -r %s (refreshing the pfBlockerNG catalog)\n' "${REPO_NAME}"
     _pkg update -f -r "${REPO_NAME}" || {
         _remove_created_conf
-        die 4 "$(printf '%s update -f -r %s failed — the catalog was not refreshed. Repo '\''%s'\'' is unreachable or serving an unreadable catalog. Inspect with: %s -d update -r %s' \
+        pfb_pkg_die 4 "$(printf '%s update -f -r %s failed — the catalog was not refreshed. Repo '\''%s'\'' is unreachable or serving an unreadable catalog. Inspect with: %s -d update -r %s' \
             "${PKG_BIN}" "${REPO_NAME}" "${REPO_NAME}" "${PKG_BIN}" "${REPO_NAME}")"
     }
 
@@ -1099,7 +1367,7 @@ pfb_channel_install() {
     done
     [ -n "${OFFERED}" ] || {
         _remove_created_conf
-        die 4 "repo '${REPO_NAME}' does not offer ${CANONICAL_PKG} — run \`pkg update -f\`, and check the ${PFB_CHANNEL} catalogue has a build for this pfSense edition/version"
+        pfb_pkg_die 4 "repo '${REPO_NAME}' does not offer ${CANONICAL_PKG} — run \`pkg update -f\`, and check the ${PFB_CHANNEL} catalogue has a build for this pfSense edition/version"
     }
     printf '==> Target: %s-%s (repo %s)\n' "${CANONICAL_PKG}" "${OFFERED}" "${REPO_NAME}"
 
@@ -1204,6 +1472,20 @@ pfb_channel_install() {
         grep -q '<pfblockerng>' "${CONFIG_XML}" 2>/dev/null ||
             die 6 "the installedpackages/pfblockerng section is gone from ${CONFIG_XML} — restore your configuration backup"
     fi
+
+    # The hook keeps an unowned copy of itself that restores our build after a pfSense
+    # upgrade replaced it (#4586). Write it once the install succeeded, so it exists
+    # before the next boot, and from this script's own hook when the package just
+    # installed ships an older one. Best effort, as every hook run refreshes the copy too.
+    _restore_copy="$(dirname "${ON_BOX_HOOK}")/pfblockerng_repo_restore.sh"
+    _restore_tmp="$(dirname "${ON_BOX_HOOK}")/.pfblockerng_repo_restore.sh.$$"
+    # A package whose hook writes the copy has already written it: keep that one.
+    if [ ! -x "${_restore_copy}" ] || ! cmp -s "${ON_BOX_HOOK}" "${_restore_copy}"; then
+        { cp "${_hook_tmp}" "${_restore_tmp}" && chmod 755 "${_restore_tmp}" &&
+            mv -f "${_restore_tmp}" "${_restore_copy}"; } 2>/dev/null || rm -f "${_restore_tmp}"
+    fi
+    rm -f "${_hook_tmp}"
+    _hook_tmp=""
 
     # 11. Done.
     printf '==> Done — %s-%s installed from %s (%s channel).\n' "${CANONICAL_PKG}" "${OFFERED}" "${REPO_NAME}" "${PFB_CHANNEL}"
