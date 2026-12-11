@@ -11,10 +11,13 @@
 # nothing (check-then-act throughout). Four near-identical per-channel wrapper
 # scripts added nothing but drift risk over a single --channel argument.
 #
-# WHY EVERY pkg(8) CALL REDIRECTS STDIN FROM /dev/null: the published form is piped into
-# `sh` (`fetch -qo - .../install.sh | sh -s -- --channel <ch>`), so the script's own
-# stdin IS the script text — any child process that reads stdin without redirection
-# would consume trailing script bytes and corrupt the run.
+# WHY EVERY pkg(8) CALL REDIRECTS STDIN FROM /dev/null: the published one-liner is
+# `fetch | sh` (issue #3470), and under that form the script's own stdin IS the
+# script text — any child that reads stdin without redirection would consume
+# trailing script bytes and corrupt the run. A POSIX pipeline's status is the last
+# command, so `fetch | sh` exits 0 when fetch delivers zero bytes (issue #2754);
+# unattended callers use the documented mktemp + fetch-to-file form, whose
+# `[ -s "$t" ]` also refuses a successful empty write.
 #
 # Usage:
 #   install.sh --channel <stable|testing|edge|nightly>   subscribe + install/converge
@@ -22,6 +25,8 @@
 #
 # Published at https://${PFB_REPO_HOST}/install.sh; run ON the box:
 #   fetch -qo - https://${PFB_REPO_HOST}/install.sh | sh -s -- --channel stable
+# Unattended (exits non-zero on a failed or empty fetch):
+#   t=$(mktemp "${TMPDIR:-/tmp}/pfb-install.XXXXXX") && fetch -T 60 -o "$t" https://${PFB_REPO_HOST}/install.sh && [ -s "$t" ] && /bin/sh "$t" --channel stable; e=$?; [ -n "$t" ] && rm -f "$t"; (exit $e)
 #
 # Env (all overridable; forks/staging/tests set these):
 #   PKG_BIN           pkg(8) binary path (default: /usr/local/sbin/pkg)
@@ -40,8 +45,9 @@
 
 set -eu
 
-# The checkout form keeps the hook beside this script; the rendered form embeds
-# the same bytes. Resolve the local fallback once under a CDPATH-neutral lookup.
+# pfBlockerNG/pkg layout: the checkout form keeps the hook beside this script; the
+# rendered form embeds the same bytes. Resolve the local fallback once under a
+# CDPATH-neutral lookup.
 SCRIPT_DIR="$(CDPATH='' cd "$(dirname "$0")" && pwd)"
 HOOK_SRC="${SCRIPT_DIR}/pfblockerng_repo_generate.sh"
 
@@ -89,6 +95,45 @@ die() {
     shift
     printf 'install.sh: %s\n' "$*" >&2
     exit "${_die_code}"
+}
+
+# pfb_pkg_die CODE MSG... — die(), then the pfSense repository-repair sequence, for the
+# failures a broken pkg(8) setup on the box itself can cause: the catalogue refresh, and
+# the delete/install (issue #2789). Stale or half-written Netgate repo files, or an
+# interrupted upgrade, leave pkg unable to refresh ANY catalogue, and no conf this script
+# writes can repair that. Guidance only, never run for the user.
+#
+# `pfSense-upgrade -u` is the whole cheap repair in one command whenever it reaches its
+# work (issue #2808): upstream runs pfSense-repo-setup before dispatching any action,
+# that script runs pfSense-repoc-static itself, and `-u` then forces `pkg update -f`,
+# upgrading pkg and bootstrapping it when the repository moved to metadata version 2. Two
+# early exits precede all of that: the pid lock, which refuses while a boot-time metadata
+# refresh runs, and the block_external_services flag, which exits 0 without doing
+# anything. A BARE
+# `pfSense-upgrade` is NOT a second item beside it: upstream sets
+# `: ${action:="upgrade"}` when no action flag is given, so it applies whatever release
+# the box's branch offers and reboots afterwards. It is the escalation for a mismatch the
+# repository rebuild did not fix, and it is stated as such, with the reboot named where
+# it is proposed (issue #2803).
+#
+# The diagnosis prints FIRST: the remedy is conditional on it, and a reader who has not
+# yet been told what failed cannot judge whether this sequence is their answer.
+# die() exits, hence a wrapper rather than a call beside it.
+#
+# Deliberately NOT used for the conf-resolution failures that also exit 4, nor for a
+# package-script failure, where pkg fetched and extracted fine and the box's repository
+# setup is not implicated — a hint pointing at the wrong cause costs more than none.
+pfb_pkg_die() {
+    _pkg_die_code="$1"
+    shift
+    printf 'install.sh: %s\n' "$*" >&2
+    cat >&2 <<'HINT'
+install.sh: if this box's own pkg setup is at fault, rebuild it and re-run this script:
+install.sh:   pfSense-upgrade -u
+install.sh: only if the re-run still fails, escalate to a bare pfSense-upgrade — it applies
+install.sh: any pfSense release upgrade the box's branch offers, and reboots when it does.
+HINT
+    exit "${_pkg_die_code}"
 }
 
 # _pkg ARGS... — every pkg(8) invocation: /dev/null stdin (piped-script safety, see
@@ -282,7 +327,7 @@ _pkg_mutate() {
     printf 'done\n' >"${_mut_done}"
     wait "${_mut_reader}" 2>/dev/null || true
     if [ "${_mut_rc}" -ne 0 ]; then
-        die "${_mut_code}" "${_mut_msg}"
+        pfb_pkg_die "${_mut_code}" "${_mut_msg}"
     fi
     while IFS= read -r _mut_line || [ -n "${_mut_line}" ]; do
         # Hook stdout often ends without a newline, so pkg's message is glued
@@ -308,6 +353,13 @@ Usage:
 
 Published at https://${PFB_REPO_HOST}/install.sh; run ON the box:
   fetch -qo - https://${PFB_REPO_HOST}/install.sh | sh -s -- --channel <stable|testing|edge|nightly>
+Unattended (exits non-zero on a failed or empty fetch):
+USAGE
+    # Single-quoted format: dash/set -u must not expand $t or $(mktemp) while
+    # printing help. ${PFB_REPO_HOST} is the %s argument (issue #2756).
+    # shellcheck disable=SC2016
+    printf '  t=$(mktemp "${TMPDIR:-/tmp}/pfb-install.XXXXXX") && fetch -T 60 -o "$t" https://%s/install.sh && [ -s "$t" ] && /bin/sh "$t" --channel <stable|testing|edge|nightly>; e=$?; [ -n "$t" ] && rm -f "$t"; (exit $e)\n' "${PFB_REPO_HOST}"
+    cat <<'USAGE_TAIL'
 
 Installs the boot-time repo-conf generator hook (ADR-39), subscribes this box to the
 named channel ALONE (retiring any other pfBlockerNG channel conf), then installs or
@@ -323,18 +375,32 @@ Exit codes:
      version -t gave no usable answer
   5  a pkg operation (delete/install) failed, including a package-script failure while pkg exited 0
   6  post-install verification failed
-USAGE
+
+A failed pkg step is often this box's own repository setup rather than the pfBlockerNG
+conf: rebuild it, then re-run this script.
+
+  pfSense-upgrade -u
+
+That one command re-fetches the repository settings (it runs pfSense-repo-setup, which
+runs pfSense-repoc-static) and then forces a catalogue refresh, upgrading or
+re-bootstrapping pkg itself if the repository requires it. "Another instance is already
+running" means a boot-time metadata refresh holds the lock; wait for it and retry.
+
+Only if the re-run still fails, escalate to a bare pfSense-upgrade. With no arguments it
+applies any pfSense release upgrade the box's branch offers, and reboots when it does, so
+it is a deliberate last step rather than part of the repair above.
+USAGE_TAIL
 }
 
 # pfb_emit_embedded_hook — print the rc.d generator hook to stdout. In the repository
 # copy this is a STUB that fails loud: the standalone
-# scripts/pfblockerng_repo_generate.sh is the source of truth, used directly
-# from a checkout via HOOK_SRC. The website build
-# (gen_landing.py) replaces the body between the PFB_EMBED markers with the hook in a
-# single-quoted heredoc, producing the self-contained install.sh served at
-# <base>/install.sh for `fetch | sh`.
+# scripts/pfblockerng_repo_generate.sh (in pfBlockerNG/pkg) is the hook, used
+# directly from a checkout via HOOK_SRC. The pkg-owned website renderer replaces
+# the body between the PFB_EMBED markers with the hook in a single-quoted
+# heredoc, producing the self-contained install.sh served at <base>/install.sh
+# for leftover `fetch | sh` users and the published fetch-to-file form.
 pfb_emit_embedded_hook() {
-    # PFB_EMBED_HOOK_BEGIN — do not edit; replaced by gen_landing.py at website-build time.
+    # PFB_EMBED_HOOK_BEGIN — do not edit; replaced by the pkg-owned website renderer.
     printf 'install.sh: no embedded hook in this copy — run from a checkout, or use the published %s/install.sh\n' "https://${PFB_REPO_HOST}" >&2
     return 1
     # PFB_EMBED_HOOK_END
@@ -416,6 +482,8 @@ pfb_channel_install() {
     _candidate_cleanup() {
         rm -f "${_candidate:-}" "${_hook_tmp:-}" "${_hook_candidate:-}" "${_conf_previous:-}" "${_conf_owned:-}" || :
         if [ -n "${_conf_stage}" ]; then
+            # The generator stages its rewrite in a mktemp sibling of the conf (#4586).
+            rm -f "${_conf_stage}/${CONF_NAME}".* || :
             rmdir "${_conf_stage}/previous" "${_conf_stage}" 2>/dev/null || :
         fi
         [ -z "${_hook_stage}" ] || rmdir "${_hook_stage}" 2>/dev/null || :
@@ -485,6 +553,9 @@ pfb_channel_install() {
     printf '==> Running the generator hook to resolve the conf now\n'
     _no_conf="${REPOS_DIR}/.pfb-no-such-conf"
     _own_conf_var="PFB_$(printf '%s' "${PFB_CHANNEL}" | tr '[:lower:]' '[:upper:]')_CONF"
+    # The hook refreshes its restore copy (#4586) on every run. Named as its own copy,
+    # the executable candidate skips that, so nothing lands in rc.d before publication.
+    chmod 700 "${_hook_tmp}" || die 1 "could not make the staged boot hook executable"
     env PFB_STABLE_CONF="${_no_conf}" \
         PFB_TESTING_CONF="${_no_conf}" \
         PFB_EDGE_CONF="${_no_conf}" \
@@ -494,6 +565,7 @@ pfb_channel_install() {
         PFB_FINGERPRINT_DIR="${FINGERPRINT_DIR}" \
         PFB_PRODUCT_LABEL="${ROOT}/etc/product_label" \
         PFB_VERSION_FILE="${ROOT}/etc/version" \
+        PFB_RESTORE_HOOK="${_hook_tmp}" \
         sh "${_hook_tmp}" onestart </dev/null || true
 
     if ! grep -q "${CONF_MARKER}" "${_candidate}" 2>/dev/null; then
@@ -597,8 +669,7 @@ pfb_channel_install() {
         ln -P "${CONF_PATH}" "${_conf_previous}" ||
             die 1 "could not preserve the current repository conf ${CONF_PATH}"
     fi
-    rm -f "${_hook_tmp}"
-    _hook_tmp=""
+    # _hook_tmp stays until the end: the restore copy is written from it.
 
     # Preserve the candidate's identity and contents across the rename for rollback.
     _conf_owned="${_candidate}.active"
@@ -665,7 +736,7 @@ pfb_channel_install() {
     printf '==> pkg update -f -r %s (refreshing the pfBlockerNG catalog)\n' "${REPO_NAME}"
     _pkg update -f -r "${REPO_NAME}" || {
         _remove_created_conf
-        die 4 "$(printf '%s update -f -r %s failed — the catalog was not refreshed. Repo '\''%s'\'' is unreachable or serving an unreadable catalog. Inspect with: %s -d update -r %s' \
+        pfb_pkg_die 4 "$(printf '%s update -f -r %s failed — the catalog was not refreshed. Repo '\''%s'\'' is unreachable or serving an unreadable catalog. Inspect with: %s -d update -r %s' \
             "${PKG_BIN}" "${REPO_NAME}" "${REPO_NAME}" "${PKG_BIN}" "${REPO_NAME}")"
     }
 
@@ -689,7 +760,7 @@ pfb_channel_install() {
     done
     [ -n "${OFFERED}" ] || {
         _remove_created_conf
-        die 4 "repo '${REPO_NAME}' does not offer ${CANONICAL_PKG} — run \`pkg update -f\`, and check the ${PFB_CHANNEL} catalogue has a build for this pfSense edition/version"
+        pfb_pkg_die 4 "repo '${REPO_NAME}' does not offer ${CANONICAL_PKG} — run \`pkg update -f\`, and check the ${PFB_CHANNEL} catalogue has a build for this pfSense edition/version"
     }
     printf '==> Target: %s-%s (repo %s)\n' "${CANONICAL_PKG}" "${OFFERED}" "${REPO_NAME}"
 
@@ -794,6 +865,20 @@ pfb_channel_install() {
         grep -q '<pfblockerng>' "${CONFIG_XML}" 2>/dev/null ||
             die 6 "the installedpackages/pfblockerng section is gone from ${CONFIG_XML} — restore your configuration backup"
     fi
+
+    # The hook keeps an unowned copy of itself that restores our build after a pfSense
+    # upgrade replaced it (#4586). Write it once the install succeeded, so it exists
+    # before the next boot, and from this script's own hook when the package just
+    # installed ships an older one. Best effort, as every hook run refreshes the copy too.
+    _restore_copy="$(dirname "${ON_BOX_HOOK}")/pfblockerng_repo_restore.sh"
+    _restore_tmp="$(dirname "${ON_BOX_HOOK}")/.pfblockerng_repo_restore.sh.$$"
+    # A package whose hook writes the copy has already written it: keep that one.
+    if [ ! -x "${_restore_copy}" ] || ! cmp -s "${ON_BOX_HOOK}" "${_restore_copy}"; then
+        { cp "${_hook_tmp}" "${_restore_tmp}" && chmod 755 "${_restore_tmp}" &&
+            mv -f "${_restore_tmp}" "${_restore_copy}"; } 2>/dev/null || rm -f "${_restore_tmp}"
+    fi
+    rm -f "${_hook_tmp}"
+    _hook_tmp=""
 
     # 11. Done.
     printf '==> Done — %s-%s installed from %s (%s channel).\n' "${CANONICAL_PKG}" "${OFFERED}" "${REPO_NAME}" "${PFB_CHANNEL}"

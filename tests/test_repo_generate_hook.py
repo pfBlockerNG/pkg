@@ -38,6 +38,9 @@ def _boot(
         PFB_PRODUCT_LABEL=str(tmp_path / "product_label"),
         PFB_VERSION_FILE=str(tmp_path / "version"),
         PFB_MACHINE=machine,
+        # The hook's restore copy (pfBlockerNG/pfBlockerNG#4586), staged so a run never
+        # writes the host's /usr/local/etc/rc.d.
+        PFB_RESTORE_HOOK=str(tmp_path / "pfblockerng_repo_restore.sh"),
     )
     subprocess.run(
         ["sh", str(_SCRIPTS / "pfblockerng_repo_generate.sh"), "onestart"],
@@ -90,3 +93,32 @@ def test_pre_unification_custom_pfsense_catalog_is_untouched(tmp_path: Path) -> 
     url = "https://mirror.example/stable/pfsense-26.07"
     conf = _boot(tmp_path, "stable", url, version="26.07.2-RELEASE", label="Netgate pfSense Plus")
     assert conf.read_text() == repo_conf.render(url, "stable")
+
+
+def test_every_run_writes_the_restore_copy(tmp_path: Path) -> None:
+    """pfBlockerNG/pfBlockerNG#4586: the hook writes an executable, byte-identical copy
+    of itself that no package owns, so the restore survives the package's replacement."""
+    _boot(tmp_path, "stable", "http://pkg.pfblockerng.com/stable/ce-2.7")
+    copy = tmp_path / "pfblockerng_repo_restore.sh"
+    assert copy.read_bytes() == (_SCRIPTS / "pfblockerng_repo_generate.sh").read_bytes()
+    assert copy.stat().st_mode & 0o777 == 0o755
+
+
+def test_a_stale_restore_copy_is_replaced(tmp_path: Path) -> None:
+    """pfBlockerNG/pfBlockerNG#4586: each package version rewrites the copy, so an
+    executable copy left by an older version is replaced, never kept."""
+    copy = tmp_path / "pfblockerng_repo_restore.sh"
+    copy.write_text("#!/bin/sh\n# a restore copy from an older package\nexit 0\n")
+    copy.chmod(0o755)
+    _boot(tmp_path, "stable", "http://pkg.pfblockerng.com/stable/ce-2.7")
+    assert copy.read_bytes() == (_SCRIPTS / "pfblockerng_repo_generate.sh").read_bytes()
+
+
+def test_an_identical_restore_copy_that_cannot_run_is_made_executable(tmp_path: Path) -> None:
+    """pfBlockerNG/pfBlockerNG#4586: rc.start_packages runs only executable scripts, so a
+    copy with the right bytes but no execute bit is rewritten as 0755, never kept."""
+    copy = tmp_path / "pfblockerng_repo_restore.sh"
+    copy.write_bytes((_SCRIPTS / "pfblockerng_repo_generate.sh").read_bytes())
+    copy.chmod(0o644)
+    _boot(tmp_path, "stable", "http://pkg.pfblockerng.com/stable/ce-2.7")
+    assert copy.stat().st_mode & 0o777 == 0o755
