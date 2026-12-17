@@ -766,9 +766,9 @@ def emit_catalog(
     entries: list[tuple[Path, dict]] = [
         (p, read_compact_manifest(p)) for p in sorted(set(pkg_paths))
     ]
-    if not entries and not allow_empty:
-        raise BuildRepoError("catalogue package pool is empty")
-    if not entries:  # a tagged architecture catalogue (pfBlockerNG/pfBlockerNG#4831)
+    if not entries:
+        if not allow_empty:
+            raise BuildRepoError("catalogue package pool is empty")
         return _write_catalog_dir(dest, {}, root=root, sign_key=sign_key)
     for path, manifest in entries:
         _validate_annotated_project_pkg(path, manifest)

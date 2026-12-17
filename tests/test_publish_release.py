@@ -2774,7 +2774,7 @@ class BasicPublishFlowTests(_TempDirTestCase):
 
 
 class ArchitectureCatalogueTests(_TempDirTestCase):
-    """pfBlockerNG/pfBlockerNG#4322, #4831: every tagged catalogue gets an empty <channel>/<varver>/<arch>/ beside it.
+    """pfBlockerNG/pfBlockerNG#4322 and pfBlockerNG/pfBlockerNG#4831: every tagged catalogue gets an empty <channel>/<varver>/<arch>/ beside it.
 
     Tagged packages are NO_ARCH and served by the arch-less catalogue. A box that also lists its architecture's
     catalogue must find a complete, signed, empty one there, never a second copy of every package.
@@ -2922,7 +2922,7 @@ class ArchitectureCatalogueTests(_TempDirTestCase):
         self._publish("v4.0.0.b1")
 
         self.assertTrue(
-            pr._catalogue_descriptor_complete(catalogue_dir / "amd64", root=self.pkg_repo / "docs", allow_empty=True)
+            pr._catalogue_descriptor_complete(catalogue_dir / "amd64", root=self.pkg_repo / "docs", empty=True)
         )
         for arch in ("amd64", "aarch64"):
             self.assertFalse((catalogue_dir / arch / "notes.json").exists(), arch)
@@ -2958,12 +2958,12 @@ class ArchitectureCatalogueTests(_TempDirTestCase):
         self.assertEqual(report.touched, (("edge", "ce-2.8"),))
         self._assert_empty_architectures(catalogue_dir)
 
-    def test_an_empty_catalogue_is_complete_only_where_it_is_allowed(self) -> None:
+    def test_an_empty_catalogue_is_complete_only_where_it_is_asked_for(self) -> None:
         self._publish("v4.0.0.b1")
         leaf = self.pkg_repo / "docs" / "edge" / "ce-2.8" / "amd64"
 
         self.assertFalse(pr._catalogue_descriptor_complete(leaf, root=self.pkg_repo / "docs"))
-        self.assertTrue(pr._catalogue_descriptor_complete(leaf, root=self.pkg_repo / "docs", allow_empty=True))
+        self.assertTrue(pr._catalogue_descriptor_complete(leaf, root=self.pkg_repo / "docs", empty=True))
 
     def test_an_identical_republish_with_empty_architecture_catalogues_is_a_noop(self) -> None:
         self._publish("v4.0.0.b1")
