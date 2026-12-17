@@ -1664,7 +1664,7 @@ class HandoffIntegrityTests(_TempDirTestCase):
             ("top-epoch", epoch_drift, "source_date_epoch"),
             ("top-builder", builder_drift, "dependency_builder"),
             ("legacy-record", legacy_record, "dependency_builder"),
-            ("old-input-digest", old_digest, "input_digest"),
+            ("wrong-input-digest", old_digest, "input_digest"),
         )
         before_paths = tuple(
             sorted(path.relative_to(self.pkg_repo) for path in self.pkg_repo.rglob("*"))
