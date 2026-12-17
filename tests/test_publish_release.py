@@ -2774,9 +2774,10 @@ class BasicPublishFlowTests(_TempDirTestCase):
 
 
 class ArchitectureCatalogueTests(_TempDirTestCase):
-    """pfBlockerNG/pfBlockerNG#4322: every tagged catalogue is mirrored into <channel>/<varver>/<arch>/.
+    """pfBlockerNG/pfBlockerNG#4322, #4831: every tagged catalogue gets an empty <channel>/<varver>/<arch>/ beside it.
 
-    The last 4.0 update moves boxes to those catalogues, so they must serve what the arch-less one serves.
+    Tagged packages are NO_ARCH and served by the arch-less catalogue. A box that also lists its architecture's
+    catalogue must find a complete, signed, empty one there, never a second copy of every package.
     """
 
     def _publish(self, tag: str) -> pr.PublishReport:
@@ -2786,35 +2787,34 @@ class ArchitectureCatalogueTests(_TempDirTestCase):
         notes.write_text("- a change\n", encoding="utf-8")
         return _run(pkg_repo=self.pkg_repo, assets_dir=assets_dir, rows=(ROW_CE,), tag=tag, notes_file=notes)
 
-    def _assert_mirrored(self, catalogue_dir: Path) -> None:
-        own = sorted(p.name for p in catalogue_dir.glob("*.pkg"))
+    def _assert_empty_architectures(self, catalogue_dir: Path) -> None:
         for arch in ("amd64", "aarch64"):
             leaf = catalogue_dir / arch
-            self.assertEqual(sorted(p.name for p in leaf.glob("*.pkg")), own, arch)
-            for name in own:
-                if name not in ("data.pkg", "packagesite.pkg"):
-                    self.assertEqual((leaf / name).read_bytes(), (catalogue_dir / name).read_bytes(), name)
-            self.assertEqual(_packagesite_rows(leaf), _packagesite_rows(catalogue_dir), arch)
+            self.assertEqual(sorted(p.name for p in leaf.iterdir() if p.name != "notes.json"),
+                             ["data.pkg", "meta", "meta.conf", "packagesite.pkg"], arch)
+            self.assertEqual((leaf / "meta.conf").read_text(), catalogue_engine.META_CONF, arch)
+            self.assertEqual(_packagesite_rows(leaf), [], arch)
+            self.assertEqual(_data_rows(leaf), [], arch)
             notes = catalogue_dir / "notes.json"
             self.assertEqual((leaf / "notes.json").is_file(), notes.is_file(), arch)
             if notes.is_file():
                 self.assertEqual((leaf / "notes.json").read_bytes(), notes.read_bytes(), arch)
 
-    def test_publish_mirrors_the_catalogue_into_each_architecture(self) -> None:
+    def test_publish_gives_each_architecture_an_empty_catalogue(self) -> None:
         report = self._publish("v4.0.0.b1")
 
         self.assertEqual(report.touched, (("edge", "ce-2.8"),))
-        self._assert_mirrored(self.pkg_repo / "docs" / "edge" / "ce-2.8")
+        self._assert_empty_architectures(self.pkg_repo / "docs" / "edge" / "ce-2.8")
 
-    def test_a_new_version_replaces_the_older_one_in_each_architecture(self) -> None:
+    def test_a_new_version_leaves_each_architecture_empty(self) -> None:
         self._publish("v4.0.0.b1")
         self._publish("v4.0.0.b2")
 
         catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
         self.assertFalse((catalogue_dir / "amd64" / "pfSense-pkg-pfBlockerNG-4.0.0.b1.pkg").exists())
-        self._assert_mirrored(catalogue_dir)
+        self._assert_empty_architectures(catalogue_dir)
 
-    def test_a_missing_architecture_catalogue_is_restored_by_an_identical_republish(self) -> None:
+    def test_a_missing_architecture_catalogue_is_restored_empty_by_an_identical_republish(self) -> None:
         self._publish("v4.0.0.b1")
         catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
         shutil.rmtree(catalogue_dir / "aarch64")
@@ -2822,7 +2822,7 @@ class ArchitectureCatalogueTests(_TempDirTestCase):
         report = self._publish("v4.0.0.b1")
 
         self.assertFalse(report.noop)
-        self._assert_mirrored(catalogue_dir)
+        self._assert_empty_architectures(catalogue_dir)
 
     def test_a_catalogue_outside_the_runs_destinations_is_left_alone(self) -> None:
         # The staged live gate rejects a touched catalogue whose channel is not a destination
@@ -2863,7 +2863,7 @@ class ArchitectureCatalogueTests(_TempDirTestCase):
         catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
         canonical = "pfSense-pkg-pfBlockerNG-4.0.0.b1.pkg"
         damages = {
-            "package bytes": lambda leaf: (leaf / canonical).write_bytes(b"tampered"),
+            "parent package copied in": lambda leaf: shutil.copy2(leaf.parent / canonical, leaf / canonical),
             "stale packagesite": lambda leaf: (leaf / "packagesite.pkg").write_bytes(b"stale"),
             "missing notes": lambda leaf: (leaf / "notes.json").unlink(),
             "different notes": lambda leaf: (leaf / "notes.json").write_bytes(b'{"bogus":1}'),
@@ -2877,7 +2877,7 @@ class ArchitectureCatalogueTests(_TempDirTestCase):
                 report = self._publish("v4.0.0.b1")
 
                 self.assertFalse(report.noop)
-                self._assert_mirrored(catalogue_dir)
+                self._assert_empty_architectures(catalogue_dir)
 
     def test_an_unsigned_architecture_catalogue_is_signed_by_a_signed_republish(self) -> None:
         self._publish("v4.0.0.b1")
@@ -2921,13 +2921,15 @@ class ArchitectureCatalogueTests(_TempDirTestCase):
 
         self._publish("v4.0.0.b1")
 
-        self.assertTrue(pr._catalogue_descriptor_complete(catalogue_dir / "amd64", root=self.pkg_repo / "docs"))
+        self.assertTrue(
+            pr._catalogue_descriptor_complete(catalogue_dir / "amd64", root=self.pkg_repo / "docs", allow_empty=True)
+        )
         for arch in ("amd64", "aarch64"):
             self.assertFalse((catalogue_dir / arch / "notes.json").exists(), arch)
         self.assertTrue(self._publish("v4.0.0.b1").noop)
 
-    def test_a_package_differing_under_the_same_name_in_an_architecture_catalogue_is_replaced(self) -> None:
-        # The parent's bytes win: evicting a dependency and placing another can change bytes under one name
+    def test_a_catalogued_package_in_an_architecture_catalogue_is_removed(self) -> None:
+        # The live sites' architecture catalogues still list every package (pfBlockerNG/pfBlockerNG#4831)
         self._publish("v4.0.0.b1")
         catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
         leaf = catalogue_dir / "aarch64"
@@ -2939,9 +2941,9 @@ class ArchitectureCatalogueTests(_TempDirTestCase):
 
         self._publish("v4.0.0.b1")
 
-        self._assert_mirrored(catalogue_dir)
+        self._assert_empty_architectures(catalogue_dir)
 
-    def test_a_stale_destination_this_run_rebuilds_is_mirrored_too(self) -> None:
+    def test_a_stale_destination_this_run_rebuilds_gets_empty_architectures_too(self) -> None:
         self._publish("v4.0.0.b2")
         catalogue_dir = self.pkg_repo / "docs" / "edge" / "ce-2.8"
         for arch in ("amd64", "aarch64"):
@@ -2954,9 +2956,9 @@ class ArchitectureCatalogueTests(_TempDirTestCase):
 
         self.assertEqual(report.skipped[0][:2], ("edge", "ce-2.8"))
         self.assertEqual(report.touched, (("edge", "ce-2.8"),))
-        self._assert_mirrored(catalogue_dir)
+        self._assert_empty_architectures(catalogue_dir)
 
-    def test_an_identical_republish_with_mirrored_catalogues_is_a_noop(self) -> None:
+    def test_an_identical_republish_with_empty_architecture_catalogues_is_a_noop(self) -> None:
         self._publish("v4.0.0.b1")
 
         self.assertTrue(self._publish("v4.0.0.b1").noop)
