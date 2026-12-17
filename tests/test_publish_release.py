@@ -2958,6 +2958,13 @@ class ArchitectureCatalogueTests(_TempDirTestCase):
         self.assertEqual(report.touched, (("edge", "ce-2.8"),))
         self._assert_empty_architectures(catalogue_dir)
 
+    def test_an_empty_catalogue_is_complete_only_where_it_is_allowed(self) -> None:
+        self._publish("v4.0.0.b1")
+        leaf = self.pkg_repo / "docs" / "edge" / "ce-2.8" / "amd64"
+
+        self.assertFalse(pr._catalogue_descriptor_complete(leaf, root=self.pkg_repo / "docs"))
+        self.assertTrue(pr._catalogue_descriptor_complete(leaf, root=self.pkg_repo / "docs", allow_empty=True))
+
     def test_an_identical_republish_with_empty_architecture_catalogues_is_a_noop(self) -> None:
         self._publish("v4.0.0.b1")
 

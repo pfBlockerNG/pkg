@@ -748,6 +748,7 @@ def emit_catalog(
     *,
     root: Path,
     sign_key: Path | None = None,
+    allow_empty: bool = False,
 ) -> int:
     """Read each .pkg's manifest, dedup by (name, version), collision-check, emit at dest.
 
@@ -765,8 +766,10 @@ def emit_catalog(
     entries: list[tuple[Path, dict]] = [
         (p, read_compact_manifest(p)) for p in sorted(set(pkg_paths))
     ]
-    if not entries:
+    if not entries and not allow_empty:
         raise BuildRepoError("catalogue package pool is empty")
+    if not entries:  # a tagged architecture catalogue (pfBlockerNG/pfBlockerNG#4831)
+        return _write_catalog_dir(dest, {}, root=root, sign_key=sign_key)
     for path, manifest in entries:
         _validate_annotated_project_pkg(path, manifest)
     _check_collisions(entries)

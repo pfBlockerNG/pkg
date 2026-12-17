@@ -465,7 +465,7 @@ def _require_safe_catalogue_destination(dest_dir: Path, *, root: Path) -> None:
         )
 
 
-def _catalogue_descriptor_complete(dest_dir: Path, *, root: Path) -> bool:
+def _catalogue_descriptor_complete(dest_dir: Path, *, root: Path, allow_empty: bool = False) -> bool:
     if not _catalogue_destination_safe(dest_dir, root=root) or not dest_dir.is_dir():
         return False
     descriptor_names = ("meta", "meta.conf", "data.pkg", "packagesite.pkg")
@@ -503,9 +503,13 @@ def _catalogue_descriptor_complete(dest_dir: Path, *, root: Path) -> bool:
                 sum_=catalogue_engine.pkg_checksum(package_bytes),
                 pkgsize=len(package_bytes),
             )
-        if not payload_rows:
+        if not payload_rows and not allow_empty:
             return False
-        expected_rows = _catalogue_rows(list(payload_rows.values()))
+
+        def rows(listed: object) -> dict[tuple[str, str, str], str]:
+            return {} if listed == [] else _catalogue_rows(listed)
+
+        expected_rows = rows(list(payload_rows.values()))
 
         packagesite_raw, packagesite_signed = _catalogue_archive_payload(
             dest_dir / "packagesite.pkg", "packagesite.yaml"
@@ -513,7 +517,7 @@ def _catalogue_descriptor_complete(dest_dir: Path, *, root: Path) -> bool:
         packagesite_rows = [
             _strict_json(line) for line in packagesite_raw.splitlines() if line
         ]
-        if _catalogue_rows(packagesite_rows) != expected_rows:
+        if rows(packagesite_rows) != expected_rows:
             return False
 
         data_raw, data_signed = _catalogue_archive_payload(
@@ -528,7 +532,7 @@ def _catalogue_descriptor_complete(dest_dir: Path, *, root: Path) -> bool:
             return False
         if data["groups"] != [] or data["expired_packages"] != []:
             return False
-        return _catalogue_rows(data["packages"]) == expected_rows
+        return rows(data["packages"]) == expected_rows
     except _DESCRIPTOR_ERRORS:
         return False
 
@@ -714,14 +718,14 @@ def _mirror_architecture_catalogues(
     expected_public: bytes | None,
     sign_key: Path | None,
 ) -> bool:
-    """Make ``<varver>/<arch>/`` serve what ``<varver>/`` serves (pfBlockerNG/pfBlockerNG#4322).
+    """Give ``<varver>/`` an empty catalogue per architecture, ``<varver>/<arch>/`` (pfBlockerNG/pfBlockerNG#4322).
 
-    The last 4.0 update points boxes at the per-architecture catalogues. A leaf is rebuilt only when it is
-    missing, incomplete, lacks the signing key, or differs from its parent in packages or notes, so
-    an unchanged leaf is never re-signed. Returns whether any leaf was rebuilt.
+    Tagged packages are NO_ARCH, so the arch-less catalogue serves them and a box that also lists its
+    architecture's catalogue finds nothing there; copies would only multiply the site (#4831). A leaf is
+    rebuilt only when it is missing, incomplete, lacks the signing key, lists a package, or differs from
+    its parent in notes, so an unchanged leaf is never re-signed. Returns whether any leaf was rebuilt.
     """
     parent = site_root / channel / varver
-    own = _pool(parent)
     notes = parent / update_notes.NOTES_FILENAME
     has_notes = notes.is_file() and not notes.is_symlink()  # never publish bytes a link points at
     rebuilt = False
@@ -729,17 +733,16 @@ def _mirror_architecture_catalogues(
         leaf = parent / arch
         leaf_notes = leaf / update_notes.NOTES_FILENAME
         if (
-            _catalogue_descriptor_complete(leaf, root=site_root)
+            _catalogue_descriptor_complete(leaf, root=site_root, allow_empty=True)
             and (expected_public is None or _catalogue_carries_key(leaf, expected_public))
-            and _pool(leaf).keys() == own.keys()
-            and all(_files_identical(leaf / name, path) for name, path in own.items())
+            and not _pool(leaf)
             and not leaf_notes.is_symlink()
             and has_notes == leaf_notes.is_file()
             and (not has_notes or _files_identical(leaf_notes, notes))
         ):
             continue
         # The wipe removes every file in the leaf, a symlinked notes.json too, before the notes are copied
-        catalogue_engine.emit_catalog(leaf, sorted(own.values()), root=site_root, sign_key=sign_key)
+        catalogue_engine.emit_catalog(leaf, [], root=site_root, sign_key=sign_key, allow_empty=True)
         if has_notes:
             shutil.copy2(notes, leaf_notes)
         rebuilt = True
