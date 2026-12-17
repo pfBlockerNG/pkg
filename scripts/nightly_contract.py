@@ -21,10 +21,8 @@ class ContractError(ValueError):
     """A Nightly handoff field is malformed or inconsistent."""
 
 
-def combined_nightly_input_digest(
-    source_sha: str, ports_sha: str, input_digest: str
-) -> str:
-    return _combined_digest(source_sha, ports_sha, input_digest)
+def combined_nightly_input_digest(source_sha: str, input_digest: str) -> str:
+    return _combined_digest(source_sha, input_digest)
 
 
 def validate_nightly_version(version: object, *, source_sha: str | None = None) -> str:

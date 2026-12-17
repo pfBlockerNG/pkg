@@ -76,12 +76,9 @@ _HANDOFF_FIELDS = frozenset(
         "kind",
         "run_id",
         "source_ref",
-        "ports_repo",
-        "ports_ref",
         "pkg_version",
         "input_digest",
         "source_sha",
-        "ports_sha",
         "tools_sha",
         "matrix_sha",
         "matrix_digest",
@@ -99,7 +96,6 @@ _BUILD_ENTRY_FIELDS = frozenset({"matrix_row", "record", "artifact", "dep_artifa
 class _ValidatedHandoff:
     pkg_version: str
     source_sha: str
-    ports_sha: str
     route_matrix: list[Mapping[str, object]]
     # record is validated independently here, then compared with the record
     # re-derived from the downloaded canonical package in _verify_builds.
@@ -133,12 +129,10 @@ def _validate_handoff(handoff: object, *, source_run_id: str) -> _ValidatedHando
         )
 
     source_sha = handoff["source_sha"]
-    ports_sha = handoff["ports_sha"]
     tools_sha = handoff["tools_sha"]
     matrix_sha = handoff["matrix_sha"]
     for label, value in (
         ("source_sha", source_sha),
-        ("ports_sha", ports_sha),
         ("tools_sha", tools_sha),
         ("matrix_sha", matrix_sha),
     ):
@@ -220,11 +214,11 @@ def _validate_handoff(handoff: object, *, source_run_id: str) -> _ValidatedHando
     ).encode("utf-8")
     dependency_digest = hashlib.sha256(dependency_payload).hexdigest()
     expected_input_digest = nc.combined_nightly_input_digest(
-        source_sha, ports_sha, dependency_digest
+        source_sha, dependency_digest
     )
     if handoff["input_digest"] != expected_input_digest:
         raise PublishNightlyError(
-            "handoff input_digest does not match source_sha/ports_sha/dependency provenance "
+            "handoff input_digest does not match source_sha/dependency provenance "
             "(tampered or corrupt handoff)"
         )
 
@@ -276,7 +270,6 @@ def _validate_handoff(handoff: object, *, source_run_id: str) -> _ValidatedHando
             record["matrix_row"] != matrix_row
             or record["canonical_package_version"] != pkg_version
             or record["source_sha"] != source_sha
-            or record["freebsd_ports_sha"] != ports_sha
         ):
             raise PublishNightlyError(
                 f"handoff build record for {label} disagrees with handoff provenance"
@@ -328,7 +321,6 @@ def _validate_handoff(handoff: object, *, source_run_id: str) -> _ValidatedHando
     return _ValidatedHandoff(
         pkg_version=pkg_version,
         source_sha=source_sha,
-        ports_sha=ports_sha,
         route_matrix=route_matrix,
         builds=normalized_builds,
     )
@@ -392,10 +384,6 @@ def _verify_builds(
         if record["source_sha"] != validated.source_sha:
             raise PublishNightlyError(
                 f"{key} canonical asset source_sha does not match handoff source_sha"
-            )
-        if record["freebsd_ports_sha"] != validated.ports_sha:
-            raise PublishNightlyError(
-                f"{key} canonical asset freebsd_ports_sha does not match handoff ports_sha"
             )
         if record["matrix_row"] != matrix_row:
             raise PublishNightlyError(

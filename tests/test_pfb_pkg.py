@@ -113,6 +113,47 @@ def test_build_record_allows_legacy_missing_builder_with_extra_packages() -> Non
     assert pfb_pkg.validate_build_record(record) == record
 
 
+def _nightly_record() -> dict:
+    record = _record(
+        channel="nightly",
+        release_line="nightly",
+        classification="nightly",
+        source_tag=None,
+        canonical_package_version=f"20260804120000.{'a' * 7}",
+        native_recipe_identity="pfSense-pkg-pfBlockerNG-nightly",
+    )
+    record.pop("freebsd_ports_sha")
+    record["build_input_digest"] = pfb_pkg.build_input_digest(record)
+    return record
+
+
+def test_nightly_build_record_names_no_ports_commit() -> None:
+    """Nightly builds from packaging/, so its record carries no FreeBSD-ports SHA
+    (pfBlockerNG/pfBlockerNG#4322)."""
+    record = _nightly_record()
+
+    assert pfb_pkg.validate_build_record(record) == record
+
+
+def test_release_build_record_still_requires_its_ports_commit() -> None:
+    """Stable, Testing and Edge build from their ports recipe and keep naming it."""
+    record = _record()
+    record.pop("freebsd_ports_sha")
+    record["build_input_digest"] = pfb_pkg.build_input_digest(record)
+
+    with pytest.raises(pfb_pkg.PkgError, match=r"missing=\['freebsd_ports_sha'\]"):
+        pfb_pkg.validate_build_record(record)
+
+
+def test_nightly_build_record_with_a_ports_commit_still_validates() -> None:
+    """Nightly packages published before pfBlockerNG/pfBlockerNG#4322 stay readable."""
+    record = _nightly_record()
+    record["freebsd_ports_sha"] = "b" * 40
+    record["build_input_digest"] = pfb_pkg.build_input_digest(record)
+
+    assert pfb_pkg.validate_build_record(record) == record
+
+
 def test_build_record_rejects_malformed_dependency_builder() -> None:
     record = _record(dependency_builder={**DEPENDENCY_BUILDER, "wheel": "not-a-version"})
     with pytest.raises(pfb_pkg.PkgError, match="dependency_builder"):
