@@ -325,7 +325,7 @@ def collect_packages(
                 and os.path.isfile(os.path.join(os.path.dirname(dirpath), fname))
             ):
                 continue
-            # The last arch-less nightly stays served but frozen once its architectures exist
+            # An arch-less nightly beside its architectures is not listed; the next publish empties it (pfBlockerNG/pfBlockerNG#4833)
             if channel == "nightly" and any(os.path.isdir(os.path.join(dirpath, a)) for a in ARCHITECTURES):
                 continue
             man = read_manifest(path)

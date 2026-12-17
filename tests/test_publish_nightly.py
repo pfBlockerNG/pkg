@@ -460,6 +460,11 @@ def _no_compare(prev_sha: str, new_sha: str) -> None:
     return None
 
 
+def _leaf_touched(report: pr.PublishReport) -> tuple[tuple[str, str], ...]:
+    """The per-architecture catalogues a run touched; the empty arch-less ones are ArchitectureTests' concern."""
+    return tuple(entry for entry in report.touched if "/" in entry[1])
+
+
 def _run(
     *,
     handoff: dict[str, Any],
@@ -527,7 +532,7 @@ class HappyFanOutTests(_TempDirTestCase):
         report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
 
         self.assertEqual(
-            set(report.touched),
+            set(_leaf_touched(report)),
             {
                 ("nightly", "ce-2.8/amd64"),
                 ("nightly", "plus-26.03/amd64"),
@@ -576,7 +581,7 @@ class HappyFanOutTests(_TempDirTestCase):
         report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
 
         self.assertEqual(
-            set(report.touched),
+            set(_leaf_touched(report)),
             {
                 ("nightly", "plus-25.11/amd64"),
                 ("nightly", "plus-26.03/amd64"),
@@ -618,7 +623,7 @@ class HappyFanOutTests(_TempDirTestCase):
         report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
 
         self.assertEqual(
-            set(report.touched),
+            set(_leaf_touched(report)),
             {("nightly", "ce-2.8/amd64"), ("nightly", "ce-3.0/amd64")},
         )
         sha_by_flavor = {
@@ -815,7 +820,7 @@ class NoopTests(_TempDirTestCase):
                     results_dir=results_dir,
                     pkg_repo=self.pkg_repo,
                 )
-                self.assertEqual(report.touched, (("nightly", "ce-2.8/amd64"),))
+                self.assertEqual(_leaf_touched(report), (("nightly", "ce-2.8/amd64"),))
                 self.assertTrue(
                     pr._catalogue_descriptor_complete(catalogue_dir, root=site_root)
                 )
@@ -919,7 +924,7 @@ class NoopTests(_TempDirTestCase):
             results_dir=newer_results,
             pkg_repo=self.pkg_repo,
         )
-        self.assertEqual(first.touched, (("nightly", "ce-2.8/amd64"),))
+        self.assertEqual(_leaf_touched(first), (("nightly", "ce-2.8/amd64"),))
 
         older_results = self.new_results_dir()
         older_snapshot = _snapshot()
@@ -989,7 +994,7 @@ class ConflictTests(_TempDirTestCase):
         first = _run(
             handoff=handoff_1, results_dir=results_dir_1, pkg_repo=self.pkg_repo
         )
-        self.assertEqual(first.touched, (("nightly", "ce-2.8/amd64"),))
+        self.assertEqual(_leaf_touched(first), (("nightly", "ce-2.8/amd64"),))
 
         catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         canonical_name = f"pfSense-pkg-pfBlockerNG-{snapshot.pkg_version}.pkg"
@@ -1214,7 +1219,7 @@ class UpdateNotesTests(_TempDirTestCase):
         self, report: pr.PublishReport, snapshot: _Snapshot, label: str
     ) -> None:
         self.assertEqual(
-            set(report.touched), {("nightly", f"{v}/amd64") for v in self.VARVERS}, label
+            set(_leaf_touched(report)), {("nightly", f"{v}/amd64") for v in self.VARVERS}, label
         )
         for varver in self.VARVERS:
             catalogue_dir = self.pkg_repo / "docs" / "nightly" / varver / "amd64"
@@ -1237,7 +1242,7 @@ class UpdateNotesTests(_TempDirTestCase):
         report, snapshot = self._publish(date(2026, 8, 5), _SHA_C, stub)
 
         self.assertEqual(
-            set(report.touched), {("nightly", f"{v}/amd64") for v in self.VARVERS}
+            set(_leaf_touched(report)), {("nightly", f"{v}/amd64") for v in self.VARVERS}
         )
         self.assertEqual(stub.calls, [(_SHA_A, _SHA_C)])
         for varver in self.VARVERS:
@@ -1335,7 +1340,7 @@ class UpdateNotesTests(_TempDirTestCase):
         report, snapshot = self._publish(date(2026, 8, 5), _SHA_C, stub)
 
         self.assertEqual(
-            set(report.touched), {("nightly", f"{v}/amd64") for v in self.VARVERS}
+            set(_leaf_touched(report)), {("nightly", f"{v}/amd64") for v in self.VARVERS}
         )
         self.assertEqual(stub.calls, [(_SHA_A, _SHA_C)])
         self.assertEqual(
@@ -1417,7 +1422,7 @@ class UpdateNotesTests(_TempDirTestCase):
                     compare_fetcher=stub,
                 )
 
-                self.assertEqual(set(report.touched), touched)
+                self.assertEqual(set(_leaf_touched(report)), touched)
                 for varver in self.VARVERS:
                     self.assertEqual(self._notes(varver).read_bytes(), expected, varver)
         self.assertEqual(stub.calls, [])
@@ -1502,7 +1507,7 @@ class DependencyPlaceIfMissingTests(_TempDirTestCase):
         report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
 
         self.assertEqual(
-            set(report.touched), {("nightly", "ce-2.8/amd64"), ("nightly", "ce-2.9/amd64")}
+            set(_leaf_touched(report)), {("nightly", "ce-2.8/amd64"), ("nightly", "ce-2.9/amd64")}
         )
         docs = self.pkg_repo / "docs" / "nightly"
         self.assertEqual(
@@ -1536,7 +1541,7 @@ class DependencyPlaceIfMissingTests(_TempDirTestCase):
         handoff, results_dir, _snap = self.base_handoff()
         report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
 
-        self.assertEqual(report.touched, (("nightly", "ce-2.8/amd64"),))
+        self.assertEqual(_leaf_touched(report), (("nightly", "ce-2.8/amd64"),))
         published = dest / _CHARSET_PKG
         self.assertTrue(
             published.is_file(),
@@ -2054,7 +2059,7 @@ class RouteOnlyTests(_TempDirTestCase):
             assets_root=results_dir,
         )
         report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
-        self.assertEqual(report.touched, (("nightly", "ce-2.8/amd64"),))
+        self.assertEqual(_leaf_touched(report), (("nightly", "ce-2.8/amd64"),))
         self.assertFalse((self.pkg_repo / "docs" / "nightly" / "ce-17.0" / "amd64").exists())
 
 
@@ -2531,7 +2536,7 @@ class SameMajorDestScopeTests(_TempDirTestCase):
         report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
 
         self.assertEqual(
-            set(report.touched), {("nightly", "ce-2.8/amd64"), ("nightly", "ce-2.9/amd64")}
+            set(_leaf_touched(report)), {("nightly", "ce-2.8/amd64"), ("nightly", "ce-2.9/amd64")}
         )
         docs = self.pkg_repo / "docs" / "nightly"
         self.assertTrue((docs / "ce-2.8" / "amd64" / _CHARSET_PKG).is_file())
@@ -2573,12 +2578,12 @@ class ResignUnsignedCatalogueTests(_TempDirTestCase):
         )
 
     def test_republish_with_a_key_signs_a_catalogue_that_has_no_signature(self) -> None:
-        self.assertEqual(self._publish().touched, (("nightly", "ce-2.8/amd64"),))
+        self.assertEqual(_leaf_touched(self._publish()), (("nightly", "ce-2.8/amd64"),))
         catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
         self.assertEqual(tbrp._sig_members(catalogue_dir / "packagesite.pkg"), {})
 
         key = tbrp._gen_key(self.tmp / "repo.key")
-        self.assertEqual(self._publish(key).touched, (("nightly", "ce-2.8/amd64"),))
+        self.assertEqual(_leaf_touched(self._publish(key)), (("nightly", "ce-2.8/amd64"),))
         self.assertEqual(
             sorted(tbrp._sig_members(catalogue_dir / "packagesite.pkg")),
             ["packagesite.yaml.pub", "packagesite.yaml.sig"],
@@ -2586,8 +2591,8 @@ class ResignUnsignedCatalogueTests(_TempDirTestCase):
 
     def test_republish_with_the_same_key_is_a_noop(self) -> None:
         key = tbrp._gen_key(self.tmp / "repo.key")
-        self.assertEqual(self._publish(key).touched, (("nightly", "ce-2.8/amd64"),))
-        self.assertEqual(self._publish(key).touched, ())
+        self.assertEqual(_leaf_touched(self._publish(key)), (("nightly", "ce-2.8/amd64"),))
+        self.assertEqual(_leaf_touched(self._publish(key)), ())
 
     def test_republish_after_key_rotation_resigns_with_the_new_key(self) -> None:
         catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
@@ -2597,7 +2602,7 @@ class ResignUnsignedCatalogueTests(_TempDirTestCase):
         ]
 
         self.assertEqual(
-            self._publish(tbrp._gen_key(self.tmp / "new.key")).touched,
+            _leaf_touched(self._publish(tbrp._gen_key(self.tmp / "new.key"))),
             (("nightly", "ce-2.8/amd64"),),
         )
         second_pub = tbrp._sig_members(catalogue_dir / "packagesite.pkg")[
