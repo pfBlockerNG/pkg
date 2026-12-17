@@ -24,6 +24,15 @@ def test_emit_catalog_writes_installable_descriptors(tmp_path: Path) -> None:
     assert b'"name":"demo"' in manifest
 
 
+def test_emit_catalog_writes_an_empty_catalogue_only_when_asked(tmp_path: Path) -> None:
+    output = tmp_path / "repo" / "amd64"
+
+    with pytest.raises(engine.BuildRepoError, match="pool is empty"):
+        engine.emit_catalog(output, [], root=tmp_path)
+    assert engine.emit_catalog(output, [], root=tmp_path, allow_empty=True) == 0
+    assert sorted(p.name for p in output.iterdir()) == ["data.pkg", "meta", "meta.conf", "packagesite.pkg"]
+
+
 def test_emit_catalog_replaces_its_own_files_and_keeps_subfolders(tmp_path: Path) -> None:
     """A rebuild of <channel>/<varver> must not delete the per-architecture catalogues inside it."""
     packages = tmp_path / "packages"
