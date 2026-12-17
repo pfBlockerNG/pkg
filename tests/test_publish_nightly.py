@@ -36,7 +36,6 @@ import publish_release as pr
 _REPO = pc.EXPECTED_SOURCE_REPOSITORY
 _RUN_ID = "555000111:1"
 _SOURCE_SHA = "a" * 40
-_PORTS_SHA = "b" * 40
 _TOOLS_SHA = "e" * 40
 _MATRIX_SHA = "d" * 40
 _EPOCH = 1_800_000_000
@@ -141,26 +140,22 @@ ROW_CE15_29 = _row(
 class _Snapshot:
     pkg_version: str
     source_sha: str
-    ports_sha: str
 
 
 def _snapshot(
     *,
     build_date: date = date(2026, 8, 4),
     source_sha: str = _SOURCE_SHA,
-    ports_sha: str = _PORTS_SHA,
 ) -> _Snapshot:
     return _Snapshot(
         pkg_version=f"{build_date:%Y%m%d}120000.{source_sha[:7]}",
         source_sha=source_sha,
-        ports_sha=ports_sha,
     )
 
 
 def _handoff_input_digest(
     *,
     source_sha: str,
-    ports_sha: str,
     matrix_digest: str,
     source_date_epoch: int,
     dependency_builder: dict[str, str],
@@ -175,9 +170,10 @@ def _handoff_input_digest(
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    return nc.combined_nightly_input_digest(
-        source_sha, ports_sha, hashlib.sha256(payload).hexdigest()
-    )
+    # Spelled out, not nc's helper: pfBlockerNG's nightly_provenance.py computes the
+    # same bytes, and Nightly carries no FreeBSD-ports SHA (pfBlockerNG/pfBlockerNG#4322).
+    combined = f"{source_sha}\0{hashlib.sha256(payload).hexdigest()}"
+    return hashlib.sha256(combined.encode("ascii")).hexdigest()
 
 
 def _write_tar_pkg(path: Path, members: list[tuple[str, bytes, int, int]]) -> None:
@@ -345,7 +341,6 @@ def _make_record(
         "native_recipe_identity": "pfSense-pkg-pfBlockerNG-nightly",
         "emitted_identity": "pfSense-pkg-pfBlockerNG",
         "matrix_row": normalized,
-        "freebsd_ports_sha": snapshot.ports_sha,
         "route": f"nightly/{str(normalized['variant']).lower()}-{major_minor}",
         "source_date_epoch": epoch,
         "dependency_builder": dict(_DEPENDENCY_BUILDER),
@@ -409,7 +404,6 @@ def _build_handoff(
     assets_root: Path,
     run_id: str = _RUN_ID,
     source_sha: str = _SOURCE_SHA,
-    ports_sha: str = _PORTS_SHA,
 ) -> dict[str, Any]:
     results = [
         _build_leg_result(snapshot, spec, assets_root=assets_root) for spec in legs
@@ -430,7 +424,6 @@ def _build_handoff(
     dependency_builder = dict(_DEPENDENCY_BUILDER)
     input_digest = _handoff_input_digest(
         source_sha=source_sha,
-        ports_sha=ports_sha,
         matrix_digest=matrix_digest,
         source_date_epoch=source_date_epoch,
         dependency_builder=dependency_builder,
@@ -440,12 +433,9 @@ def _build_handoff(
         "kind": "nightly-handoff",
         "run_id": run_id,
         "source_ref": "",
-        "ports_repo": "",
-        "ports_ref": "",
         "pkg_version": snapshot.pkg_version,
         "input_digest": input_digest,
         "source_sha": source_sha,
-        "ports_sha": ports_sha,
         "tools_sha": _TOOLS_SHA,
         "matrix_sha": _MATRIX_SHA,
         "matrix_digest": matrix_digest,
@@ -980,7 +970,7 @@ class ConflictTests(_TempDirTestCase):
         canonical_name = f"pfSense-pkg-pfBlockerNG-{snapshot.pkg_version}.pkg"
         original_bytes = (catalogue_dir / canonical_name).read_bytes()
 
-        # SAME snapshot (same day/version, same source_sha/ports_sha) but a
+        # SAME snapshot (same day/version, same source_sha) but a
         # DIFFERENT source_date_epoch -- genuinely different archive bytes under the
         # identical canonical name, with every OTHER cross-checked field unchanged.
         results_dir_2 = self.new_results_dir()
@@ -1648,7 +1638,6 @@ class HandoffIntegrityTests(_TempDirTestCase):
         epoch_drift["source_date_epoch"] += 1
         epoch_drift["input_digest"] = _handoff_input_digest(
             source_sha=epoch_drift["source_sha"],
-            ports_sha=epoch_drift["ports_sha"],
             matrix_digest=epoch_drift["matrix_digest"],
             source_date_epoch=epoch_drift["source_date_epoch"],
             dependency_builder=epoch_drift["dependency_builder"],
@@ -1657,7 +1646,6 @@ class HandoffIntegrityTests(_TempDirTestCase):
         builder_drift["dependency_builder"]["uv"] = "0.12.7"
         builder_drift["input_digest"] = _handoff_input_digest(
             source_sha=builder_drift["source_sha"],
-            ports_sha=builder_drift["ports_sha"],
             matrix_digest=builder_drift["matrix_digest"],
             source_date_epoch=builder_drift["source_date_epoch"],
             dependency_builder=builder_drift["dependency_builder"],
@@ -1668,7 +1656,6 @@ class HandoffIntegrityTests(_TempDirTestCase):
         old_payload = "\0".join(
             (
                 old_digest["source_sha"],
-                old_digest["ports_sha"],
                 old_digest["matrix_digest"],
             )
         ).encode("ascii")
@@ -1677,7 +1664,7 @@ class HandoffIntegrityTests(_TempDirTestCase):
             ("top-epoch", epoch_drift, "source_date_epoch"),
             ("top-builder", builder_drift, "dependency_builder"),
             ("legacy-record", legacy_record, "dependency_builder"),
-            ("old-input-digest", old_digest, "input_digest"),
+            ("wrong-input-digest", old_digest, "input_digest"),
         )
         before_paths = tuple(
             sorted(path.relative_to(self.pkg_repo) for path in self.pkg_repo.rglob("*"))
@@ -1756,14 +1743,6 @@ class HandoffIntegrityTests(_TempDirTestCase):
         with self.assertRaises(pn.PublishNightlyError) as ctx:
             _run(handoff=mutated, results_dir=results_dir, pkg_repo=self.pkg_repo)
         self.assertIn("source SHA", str(ctx.exception))
-
-    def test_snapshot_ports_sha_mismatch_top_level_rejected(self) -> None:
-        handoff, results_dir, _alloc = self.base_handoff()
-        mutated = _mutate(handoff)
-        mutated["ports_sha"] = "f" * 40
-        with self.assertRaises(pn.PublishNightlyError) as ctx:
-            _run(handoff=mutated, results_dir=results_dir, pkg_repo=self.pkg_repo)
-        self.assertIn("ports_sha", str(ctx.exception))
 
     def test_tampered_matrix_digest_input_digest_mismatch_rejected(self) -> None:
         """The publisher recomputes both matrix and combined input digests."""

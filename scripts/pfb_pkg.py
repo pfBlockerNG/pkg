@@ -53,6 +53,8 @@ _RECORD_FIELDS = {
     "build_input_digest",
 }
 _LEGACY_RECORD_FIELDS = _RECORD_FIELDS - {"dependency_builder"}
+# Nightly builds from packaging/ with no ports tree (pfBlockerNG/pfBlockerNG#4322).
+_NIGHTLY_RECORD_FIELDS = _RECORD_FIELDS - {"freebsd_ports_sha"}
 _RECORD_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _RECORD_PORTS_SHA = re.compile(r"^[0-9a-f]{40}$")
 _RECORD_DIGEST = re.compile(r"^[0-9a-f]{64}$")
@@ -294,7 +296,8 @@ def validate_build_record(
         raise _record_error("record must be an object")
     _json_safe(record)
     keys = set(record)
-    current_record = keys == _RECORD_FIELDS
+    portless = keys == _NIGHTLY_RECORD_FIELDS and record.get("channel") == "nightly"
+    current_record = portless or keys == _RECORD_FIELDS
     if not current_record and keys != _LEGACY_RECORD_FIELDS:
         missing = sorted(_RECORD_FIELDS - keys)
         unknown = sorted(keys - _RECORD_FIELDS)
@@ -316,15 +319,16 @@ def validate_build_record(
         raise _record_error("matrix_row.py_flavor does not match py_flavor")
 
     source_sha = record["source_sha"]
-    ports_sha = record["freebsd_ports_sha"]
     if not isinstance(source_sha, str) or not _RECORD_SHA.fullmatch(source_sha):
         raise _record_error("source_sha must be lowercase 40- or 64-character hex")
-    ports_sha_re = _RECORD_PORTS_SHA if current_record else _RECORD_SHA
-    ports_sha_length = "40" if current_record else "40- or 64"
-    if not isinstance(ports_sha, str) or not ports_sha_re.fullmatch(ports_sha):
-        raise _record_error(
-            f"freebsd_ports_sha must be lowercase {ports_sha_length}-character hex"
-        )
+    if not portless:
+        ports_sha = record["freebsd_ports_sha"]
+        ports_sha_re = _RECORD_PORTS_SHA if current_record else _RECORD_SHA
+        ports_sha_length = "40" if current_record else "40- or 64"
+        if not isinstance(ports_sha, str) or not ports_sha_re.fullmatch(ports_sha):
+            raise _record_error(
+                f"freebsd_ports_sha must be lowercase {ports_sha_length}-character hex"
+            )
     epoch = record["source_date_epoch"]
     if type(epoch) is not int or epoch < 0:
         raise _record_error("source_date_epoch must be a non-negative integer")
