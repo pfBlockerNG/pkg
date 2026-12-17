@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import catalogue_assembly as ca
+import catalogue_engine
 import catalogue_fixtures as tbrp
 import nightly_contract as nc
 import pfb_pkg
@@ -644,7 +645,16 @@ class HappyFanOutTests(_TempDirTestCase):
 
 class ArchitectureTests(_TempDirTestCase):
     """pfBlockerNG/pfBlockerNG#4322: one leg per architecture, one catalogue per
-    architecture (nightly/<varver>/<arch>/); the arch-less nightly/<varver>/ stays as it is."""
+    architecture (nightly/<varver>/<arch>/). The arch-less nightly/<varver>/ is a complete,
+    signed catalogue with no packages (pfBlockerNG/pfBlockerNG#4833)."""
+
+    def _assert_empty_parent(self, parent: Path) -> None:
+        self.assertEqual(
+            {entry.name for entry in parent.iterdir()},
+            {"amd64", "aarch64", "data.pkg", "meta", "meta.conf", "packagesite.pkg"},
+        )
+        self.assertEqual(_packagesite_names(parent), set())
+        self.assertTrue(pr._catalogue_descriptor_complete(parent, root=self.pkg_repo / "docs", empty=True))
 
     def _two_arch_handoff(self) -> tuple[dict[str, Any], Path, Any]:
         results_dir = self.new_results_dir()
@@ -664,7 +674,7 @@ class ArchitectureTests(_TempDirTestCase):
 
         self.assertEqual(
             set(report.touched),
-            {("nightly", "ce-2.8/amd64"), ("nightly", "ce-2.8/aarch64")},
+            {("nightly", "ce-2.8/amd64"), ("nightly", "ce-2.8/aarch64"), ("nightly", "ce-2.8")},
         )
         canonical_name = f"pfSense-pkg-pfBlockerNG-{snapshot.pkg_version}.pkg"
         for arch in ("amd64", "aarch64"):
@@ -672,18 +682,33 @@ class ArchitectureTests(_TempDirTestCase):
             manifest = pfb_pkg.read_compact_manifest(leaf / canonical_name)
             self.assertEqual(manifest["abi"], f"FreeBSD:15:{arch}")
             self.assertIn(_CHARSET_NAME, _packagesite_names(leaf))
-        parent = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
-        self.assertEqual({entry.name for entry in parent.iterdir()}, {"amd64", "aarch64"})
+        self._assert_empty_parent(self.pkg_repo / "docs" / "nightly" / "ce-2.8")
 
-    def test_the_archless_catalogue_is_left_as_it_is(self) -> None:
+    def test_the_last_archless_nightly_is_removed(self) -> None:
         parent = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
         parent.mkdir(parents=True)
-        (parent / "packagesite.pkg").write_bytes(b"last arch-less nightly")
+        frozen = parent / "pfSense-pkg-pfBlockerNG-20261202064205.15ccf53.pkg"
+        tbrp.make_pkg(frozen, name="pfSense-pkg-pfBlockerNG", version="20261202064205.15ccf53")
+        catalogue_engine.emit_catalog(parent, [frozen], root=self.pkg_repo / "docs")
         handoff, results_dir, _snapshot_ = self._two_arch_handoff()
 
-        _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
+        report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
 
-        self.assertEqual((parent / "packagesite.pkg").read_bytes(), b"last arch-less nightly")
+        self.assertIn(("nightly", "ce-2.8"), report.touched)
+        self._assert_empty_parent(parent)
+
+    def test_the_empty_archless_catalogue_is_signed_and_left_alone_on_a_rerun(self) -> None:
+        key = tbrp._gen_key(self.tmp / "repo.key")
+        handoff, results_dir, _snapshot_ = self._two_arch_handoff()
+        _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo, sign_key=key)
+        parent = self.pkg_repo / "docs" / "nightly" / "ce-2.8"
+        self.assertTrue(pr._catalogue_carries_key(parent, pr._expected_public_member(key)))
+        before = {entry.name: entry.read_bytes() for entry in parent.iterdir() if entry.is_file()}
+
+        report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo, sign_key=key)
+
+        self.assertTrue(report.noop)
+        self.assertEqual({entry.name: entry.read_bytes() for entry in parent.iterdir() if entry.is_file()}, before)
 
     def test_a_build_row_without_an_architecture_is_rejected(self) -> None:
         handoff, results_dir, _snapshot_ = self._two_arch_handoff()
