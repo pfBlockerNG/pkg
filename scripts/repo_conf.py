@@ -21,9 +21,15 @@ def _signed_host(url: str) -> bool:
 
 
 def render(resolved_url: str, channel: str) -> str:
+    """The conf for ``<base>/<channel>/<varver>``. With ``/<arch>`` after it, the conf lists
+    both catalogues (pfBlockerNG/pfBlockerNG#4836)."""
     if channel not in _REPO_NAMES:
         raise ValueError(f"unsupported pkg channel: {channel!r}")
     url = resolved_url.rstrip("/")
+    repos = [(_REPO_NAMES[channel], url)]
+    parent, _, leaf = url.rpartition("/")
+    if leaf in {"amd64", "aarch64", "<arch>"}:  # "<arch>": the landing page's placeholder
+        repos = [(_REPO_NAMES[channel], parent), (f"{_REPO_NAMES[channel]}-arch", url)]
     if _signed_host(url):
         trust = (
             "# Signed catalogue (issue #2675): the trust anchor is our own ECDSA key, whose\n"
@@ -41,15 +47,18 @@ def render(resolved_url: str, channel: str) -> str:
         f"# Generated at boot by pfblockerng_repo_generate (ADR-39) — do not edit; re-run install.sh --channel {channel} to change.\n"
         f"# pfBlockerNG ({channel} channel) — self-hosted pkg repository (ADR-17).\n"
         f"{trust}"
-        "# The URL is fully resolved for this box's edition/version (ADR-39) and, on Nightly,\n"
-        "# its architecture (issue #4322); the boot rc.d hook updates it on a pfSense OS upgrade.\n"
+        "# The catalogue for every CPU and the one for this box's (issue #4836): one holds the\n"
+        "# packages, the other is empty. The URLs are fully resolved for this box's edition/version\n"
+        "# (ADR-39); the boot rc.d hook updates them on a pfSense OS upgrade.\n"
         f"# priority {CONF_PRIORITY} sits above the base Netgate `pfSense` repo so cross-repo\n"
         "# resolution (pkg install/upgrade, GUI Install) selects the pfBlockerNG build.\n"
-        f"{_REPO_NAMES[channel]}: {{\n"
-        f'  url: "{url}",\n'
+    ) + "".join(
+        f"{name}: {{\n"
+        f'  url: "{repo_url}",\n'
         "  mirror_type: none,\n"
         f"{signature}"
         f"  priority: {CONF_PRIORITY},\n"
         "  enabled: yes\n"
         "}\n"
+        for name, repo_url in repos
     )
