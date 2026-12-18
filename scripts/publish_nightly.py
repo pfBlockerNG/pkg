@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
@@ -655,9 +656,17 @@ def publish(
     if source_index:
         ca.verify_multi_destination_identity(site_root, source_index)
 
+    parents = {varver.partition("/")[0] for varver in targets}
+
+    # A version no longer built for Nightly, route-only ones included, leaves it (pfBlockerNG/pfBlockerNG#4840).
+    for entry in sorted((site_root / _CHANNEL).iterdir()):
+        if entry.name not in parents:
+            shutil.rmtree(entry)
+            touched.append((_CHANNEL, entry.name))
+
     # Packages live only under <varver>/<arch>/; the arch-less catalogue stays, empty
     # (pfBlockerNG/pfBlockerNG#4833).
-    for parent in sorted({varver.partition("/")[0] for varver in targets}):
+    for parent in sorted(parents):
         dest_dir = site_root / _CHANNEL / parent
         if pr._catalogue_descriptor_complete(dest_dir, root=site_root, empty=True) and (
             expected_public is None or pr._catalogue_carries_key(dest_dir, expected_public)

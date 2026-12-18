@@ -718,6 +718,37 @@ class ArchitectureTests(_TempDirTestCase):
         self.assertTrue(report.noop)
         self.assertEqual({entry.name: entry.read_bytes() for entry in parent.iterdir() if entry.is_file()}, before)
 
+    def test_a_version_that_left_the_matrix_is_removed(self) -> None:
+        nightly = self.pkg_repo / "docs" / "nightly"
+        stable = self.pkg_repo / "docs" / "stable" / "ce-2.7"
+        for leaf in (nightly / "ce-2.7" / "amd64", nightly / "ce-2.7" / "aarch64", nightly / "ce-2.7", stable):
+            leaf.mkdir(parents=True, exist_ok=True)
+            catalogue_engine.emit_catalog(leaf, [], root=self.pkg_repo / "docs", allow_empty=True)
+        handoff, results_dir, _snapshot_ = self._two_arch_handoff()
+
+        report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
+
+        self.assertEqual([entry.name for entry in nightly.iterdir()], ["ce-2.8"])
+        self.assertIn(("nightly", "ce-2.7"), report.touched)
+        self.assertTrue((stable / "meta.conf").is_file())
+        self.assertTrue(_run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo).noop)
+
+    def test_a_rejected_stale_run_removes_nothing(self) -> None:
+        dropped = self.pkg_repo / "docs" / "nightly" / "ce-2.7"
+        dropped.mkdir(parents=True)
+        catalogue_engine.emit_catalog(dropped, [], root=self.pkg_repo / "docs", allow_empty=True)
+        newer = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
+        newer.mkdir(parents=True)
+        version = "29990101000000.abcdef0"
+        tbrp.make_pkg(
+            newer / f"pfSense-pkg-pfBlockerNG-{version}.pkg", name="pfSense-pkg-pfBlockerNG", version=version
+        )
+        handoff, results_dir, _snapshot_ = self._two_arch_handoff()
+
+        with self.assertRaises(pn.StaleNightlyError):
+            _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
+        self.assertTrue((dropped / "meta.conf").is_file())
+
     def test_a_build_row_without_an_architecture_is_rejected(self) -> None:
         handoff, results_dir, _snapshot_ = self._two_arch_handoff()
         handoff = _mutate(handoff)
