@@ -658,7 +658,7 @@ def publish(
 
     parents = {varver.partition("/")[0] for varver in targets}
 
-    # A version that left the matrix leaves Nightly (pfBlockerNG/pfBlockerNG#4840).
+    # A version no longer built for Nightly, route-only ones included, leaves it (pfBlockerNG/pfBlockerNG#4840).
     for entry in sorted((site_root / _CHANNEL).iterdir()):
         if entry.name not in parents:
             shutil.rmtree(entry)
