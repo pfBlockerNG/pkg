@@ -215,6 +215,7 @@ PY
     cat >"${base}/fake-src/scripts/publish_nightly.py" <<'PY'
 import json
 import os
+import shutil
 import sys
 
 
@@ -260,6 +261,9 @@ def main():
         with open(os.path.join(target_dir, "marker.pkg"), "w") as fh:
             fh.write(target)
         print(f"updated {target}")
+    if os.environ.get("FAKE_REMOVED"):
+        shutil.rmtree(os.path.join(pkg_repo, "docs", os.environ["FAKE_REMOVED"]))
+        print(f"updated {os.environ['FAKE_REMOVED']}")
     return 0
 
 
@@ -1097,6 +1101,28 @@ HOOK
     The status should equal 1
     The result of function local_head_now should equal "$original_head"
     The result of function remote_head_now should equal "$original_remote_head"
+  End
+
+  It 'n4d: nightly mode commits and pushes the removal of a dropped version, and of nothing else'
+    nightly_env
+    for dir in nightly/ce-2.7/amd64 stable/ce-2.7; do
+      mkdir -p "${base}/pkg-repo/docs/${dir}"
+      printf 'x' > "${base}/pkg-repo/docs/${dir}/data.pkg"
+    done
+    git_fixture -C "${base}/pkg-repo" add docs
+    git_fixture -C "${base}/pkg-repo" commit -qm 'a version about to be dropped'
+    git_fixture -C "${base}/pkg-repo" push -q origin main
+    export FAKE_MODE=success
+    export FAKE_TOUCHED=nightly/ce-2.8
+    export FAKE_REMOVED=nightly/ce-2.7
+    When run script "$script"
+    The status should equal 0
+    The output should include 'ADVANCE'
+    The stderr should include 'main'
+    pushed="$(git_fixture --git-dir="${base}/remote.git" ls-tree -r --name-only main docs)"
+    The variable pushed should include 'docs/nightly/ce-2.8/marker.pkg'
+    The variable pushed should not include 'docs/nightly/ce-2.7'
+    The variable pushed should include 'docs/stable/ce-2.7/data.pkg'
   End
 
   It 'n5: nightly mode NOOP output commits nothing'
