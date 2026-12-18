@@ -655,6 +655,17 @@ def publish(
     if source_index:
         ca.verify_multi_destination_identity(site_root, source_index)
 
+    # Packages live only under <varver>/<arch>/; the arch-less catalogue stays, empty
+    # (pfBlockerNG/pfBlockerNG#4833).
+    for parent in sorted({varver.partition("/")[0] for varver in targets}):
+        dest_dir = site_root / _CHANNEL / parent
+        if pr._catalogue_descriptor_complete(dest_dir, root=site_root, empty=True) and (
+            expected_public is None or pr._catalogue_carries_key(dest_dir, expected_public)
+        ):
+            continue
+        catalogue_engine.emit_catalog(dest_dir, [], root=site_root, sign_key=sign_key, allow_empty=True)
+        touched.append((_CHANNEL, parent))
+
     return pr.PublishReport(touched=tuple(touched))
 
 
