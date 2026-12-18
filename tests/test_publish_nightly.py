@@ -694,7 +694,10 @@ class ArchitectureTests(_TempDirTestCase):
         parent.mkdir(parents=True)
         frozen = parent / "pfSense-pkg-pfBlockerNG-20261202064205.15ccf53.pkg"
         tbrp.make_pkg(frozen, name="pfSense-pkg-pfBlockerNG", version="20261202064205.15ccf53")
-        catalogue_engine.emit_catalog(parent, [frozen], root=self.pkg_repo / "docs")
+        dependency = parent / "py311-charset-normalizer-3.4.7.pkg"
+        tbrp.make_pkg(dependency, name="py311-charset-normalizer", version="3.4.7")
+        catalogue_engine.emit_catalog(parent, [frozen, dependency], root=self.pkg_repo / "docs")
+        (parent / "notes.json").write_bytes(b'{"version":"20261202064205.15ccf53"}')
         handoff, results_dir, _snapshot_ = self._two_arch_handoff()
 
         report = _run(handoff=handoff, results_dir=results_dir, pkg_repo=self.pkg_repo)
@@ -2583,16 +2586,18 @@ class ResignUnsignedCatalogueTests(_TempDirTestCase):
         self.assertEqual(tbrp._sig_members(catalogue_dir / "packagesite.pkg"), {})
 
         key = tbrp._gen_key(self.tmp / "repo.key")
-        self.assertEqual(_leaf_touched(self._publish(key)), (("nightly", "ce-2.8/amd64"),))
-        self.assertEqual(
-            sorted(tbrp._sig_members(catalogue_dir / "packagesite.pkg")),
-            ["packagesite.yaml.pub", "packagesite.yaml.sig"],
-        )
+        self.assertEqual(self._publish(key).touched, (("nightly", "ce-2.8/amd64"), ("nightly", "ce-2.8")))
+        for signed in (catalogue_dir, catalogue_dir.parent):
+            self.assertEqual(
+                sorted(tbrp._sig_members(signed / "packagesite.pkg")),
+                ["packagesite.yaml.pub", "packagesite.yaml.sig"],
+                signed,
+            )
 
     def test_republish_with_the_same_key_is_a_noop(self) -> None:
         key = tbrp._gen_key(self.tmp / "repo.key")
-        self.assertEqual(_leaf_touched(self._publish(key)), (("nightly", "ce-2.8/amd64"),))
-        self.assertEqual(_leaf_touched(self._publish(key)), ())
+        self.assertEqual(self._publish(key).touched, (("nightly", "ce-2.8/amd64"), ("nightly", "ce-2.8")))
+        self.assertEqual(self._publish(key).touched, ())
 
     def test_republish_after_key_rotation_resigns_with_the_new_key(self) -> None:
         catalogue_dir = self.pkg_repo / "docs" / "nightly" / "ce-2.8" / "amd64"
@@ -2601,14 +2606,13 @@ class ResignUnsignedCatalogueTests(_TempDirTestCase):
             "packagesite.yaml.pub"
         ]
 
-        self.assertEqual(
-            _leaf_touched(self._publish(tbrp._gen_key(self.tmp / "new.key"))),
-            (("nightly", "ce-2.8/amd64"),),
-        )
+        new_key = tbrp._gen_key(self.tmp / "new.key")
+        self.assertEqual(self._publish(new_key).touched, (("nightly", "ce-2.8/amd64"), ("nightly", "ce-2.8")))
         second_pub = tbrp._sig_members(catalogue_dir / "packagesite.pkg")[
             "packagesite.yaml.pub"
         ]
         self.assertNotEqual(first_pub, second_pub)
+        self.assertTrue(pr._catalogue_carries_key(catalogue_dir.parent, pr._expected_public_member(new_key)))
 
 
 if __name__ == "__main__":
