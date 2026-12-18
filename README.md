@@ -57,7 +57,8 @@ pfSense package what its newest build changed, so the update notice can say more
 "a new version is available". The publisher writes it after it rebuilds the catalogue,
 only when it has something to say; without it the notice stays one line. Fetch it from
 `https://pkg.pfblockerng.com/<channel>/<varver>/notes.json`, or
-`https://pkg.pfblockerng.com/nightly/<varver>/<arch>/notes.json` on Nightly.
+`https://pkg.pfblockerng.com/<channel>/<varver>/<arch>/notes.json` for a catalogue of one
+architecture.
 
 ```json
 {"items":["Fix one","Fix two"],"link":{"kind":"release","tag":"v3.3.14"},"schema":1,"total":2,"version":"3.3.14"}
