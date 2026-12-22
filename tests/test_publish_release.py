@@ -5035,6 +5035,8 @@ class ResignUnsignedCatalogueTests(_TempDirTestCase):
             "packagesite.yaml.pub"
         ]
         self.assertNotEqual(first_pub, second_pub)
+        for leaf in (catalogue_dir / "amd64", catalogue_dir / "aarch64"):
+            self.assertTrue(pr._catalogue_carries_key(leaf, second_pub), leaf.name)
 
 
 if __name__ == "__main__":
